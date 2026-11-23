@@ -251,6 +251,7 @@ fun Modifier.liquidGlass(
                     refractionAmount = lensAmountPx,
                     depthEffect = true,
                     chromaticAberration = true,
+                    pillAware = true,
                 )
             }
         },

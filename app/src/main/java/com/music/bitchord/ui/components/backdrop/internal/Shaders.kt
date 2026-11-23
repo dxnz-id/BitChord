@@ -66,11 +66,29 @@ uniform float4 cornerRadii;
 uniform float refractionHeight;
 uniform float refractionAmount;
 uniform float depthEffect;
+uniform float pillDepth;
 
 $RoundedRectSDF
 
 float circleMap(float x) {
     return 1.0 - sqrt(1.0 - x * x);
+}
+
+// The depth effect pushes the surface toward the viewer along a radial, which
+// reads correctly on a square-ish surface. On a wide pill that radial shears
+// sideways, so with pillDepth it comes from the nearest point of the inner core
+// instead. The guard keeps the centre of that core from normalizing a zero
+// vector — inside it the SDF gradient alone is the answer.
+float2 refractionRadial(float2 centeredCoord, float2 halfSize, float radius, float pillAware) {
+    if (pillAware > 0.5) {
+        float rr = min(radius, min(halfSize.x, halfSize.y));
+        float2 v = centeredCoord - clamp(centeredCoord, -(halfSize - rr), halfSize - rr);
+        if (length(v) > 0.0001) {
+            return normalize(v);
+        }
+        return float2(0.0);
+    }
+    return normalize(centeredCoord);
 }
 
 half4 main(float2 coord) {
@@ -86,7 +104,8 @@ half4 main(float2 coord) {
     
     float d = circleMap(1.0 - -sd / refractionHeight) * refractionAmount;
     float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
-    float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * normalize(centeredCoord));
+    float2 radial = refractionRadial(centeredCoord, halfSize, radius, pillDepth);
+    float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * radial);
     
     float2 refractedCoord = coord + d * grad;
     return content.eval(refractedCoord);
@@ -103,11 +122,27 @@ uniform float refractionHeight;
 uniform float refractionAmount;
 uniform float depthEffect;
 uniform float chromaticAberration;
+uniform float pillDepth;
 
 $RoundedRectSDF
 
 float circleMap(float x) {
     return 1.0 - sqrt(1.0 - x * x);
+}
+
+// See the refraction shader: the radial is the surface's own centre there, and
+// the nearest point of the inner core on a wide pill, where a centre radial
+// shears sideways.
+float2 refractionRadial(float2 centeredCoord, float2 halfSize, float radius, float pillAware) {
+    if (pillAware > 0.5) {
+        float rr = min(radius, min(halfSize.x, halfSize.y));
+        float2 v = centeredCoord - clamp(centeredCoord, -(halfSize - rr), halfSize - rr);
+        if (length(v) > 0.0001) {
+            return normalize(v);
+        }
+        return float2(0.0);
+    }
+    return normalize(centeredCoord);
 }
 
 half4 main(float2 coord) {
@@ -123,10 +158,17 @@ half4 main(float2 coord) {
     
     float d = circleMap(1.0 - -sd / refractionHeight) * refractionAmount;
     float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
-    float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * normalize(centeredCoord));
+    float2 radial = refractionRadial(centeredCoord, halfSize, radius, pillDepth);
+    float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * radial);
     
     float2 refractedCoord = coord + d * grad;
-    float dispersionIntensity = chromaticAberration * ((centeredCoord.x * centeredCoord.y) / (halfSize.x * halfSize.y));
+    // The fringes follow the sign of x*y, so each quadrant disperses the other
+    // way. That is right on a squarish bar and wrong on a pill, where one
+    // consistent direction along the refraction is what reads as glass.
+    float dispersionIntensity = chromaticAberration *
+        (pillDepth > 0.5
+            ? 0.5
+            : ((centeredCoord.x * centeredCoord.y) / (halfSize.x * halfSize.y)));
     float2 dispersedCoord = d * grad * dispersionIntensity;
     
     half4 color = half4(0.0);

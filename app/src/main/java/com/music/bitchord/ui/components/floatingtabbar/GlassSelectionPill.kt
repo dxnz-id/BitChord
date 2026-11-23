@@ -548,6 +548,7 @@ internal fun GlassSelectionPill(
                         refractionHeight = LENS_HEIGHT.toPx() * motion.glassPresence,
                         refractionAmount = LENS_AMOUNT.toPx() * motion.material,
                         chromaticAberration = true,
+                        pillAware = true,
                     )
                 }
             },
