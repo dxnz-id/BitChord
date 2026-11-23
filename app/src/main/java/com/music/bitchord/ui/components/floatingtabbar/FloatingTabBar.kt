@@ -38,6 +38,10 @@
  *   the tab on a spring, squashes it with its acceleration, and sheds the glass
  *   back into a flat fill on landing. Horizontal drags pick it up the same way,
  *   resist at the ends, tick across tab boundaries, and settle on release.
+ * - [LocalFoldFraction] exposes the inline fold's progress, so the accessory's
+ *   own contents interpolate with the fold instead of snapping between the two
+ *   densities the moment the states swap (see
+ *   [com.music.bitchord.ui.components.GlassNavBar]).
  */
 
 package com.music.bitchord.ui.components.floatingtabbar
@@ -55,6 +59,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -82,6 +87,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -127,6 +133,23 @@ import kotlin.math.roundToInt
 
 /** Hoisted so the default is one stable lambda rather than a new one per call. */
 private val DefaultTabBarContentModifier: @Composable () -> Modifier = { Modifier }
+
+/**
+ * The inline fold's progress: 0 at the expanded bar, 1 inline.
+ *
+ * The bar's own bounds are interpolated by the shared elements, but the
+ * accessory's contents have nothing to read that from — the two densities are
+ * separate composables, so without this each one only ever knows its own state
+ * and the row's internals snap the moment the states swap. This drives them
+ * from the fold instead, so they size themselves as the bar moves.
+ *
+ * Provided by [FloatingTabBar]; read by
+ * [com.music.bitchord.ui.components.GlassNavBar].
+ */
+internal val LocalFoldFraction = compositionLocalOf { 0f }
+
+/** The fold's spring, named so it stays the one the shared bounds also settle on. */
+private val FoldSpring = spring<Float>(stiffness = 400f, dampingRatio = 1f)
 
 /**
  * A floating tab bar that can transition between inline and expanded states.
@@ -224,40 +247,52 @@ fun FloatingTabBar(
 
     val isAccessoryShared = inlineAccessory != null && expandedAccessory != null
 
+    // The fold, on one spring for everything it drives: the shared bounds settle
+    // on the same one, so the accessory's internals land with them rather than a
+    // beat behind. Under "reduce animation" it jumps, as the tab selection does.
+    val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val fold by animateFloatAsState(
+        targetValue = if (scrollConnection.isInline) 1f else 0f,
+        animationSpec = if (reduceAnimation) snap() else FoldSpring,
+        label = "fold",
+    )
+
     SharedTransitionLayout(modifier = modifier) {
-        AnimatedContent(
-            targetState = scrollConnection.isInline,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
-            contentAlignment = Alignment.BottomCenter
-        ) { isInline ->
-            if (isInline) {
-                InlineBar(
-                    scope = scope,
-                    selectedTabKey = selectedTabKey,
-                    accessory = inlineAccessory,
-                    isAccessoryShared = isAccessoryShared,
-                    onInlineTabClick = { scrollConnection.expand() },
-                    colors = colors,
-                    shapes = shapes,
-                    sizes = sizes,
-                    elevations = elevations,
-                    tabBarContentModifier = tabBarContentModifier,
-                    animatedVisibilityScope = this@AnimatedContent
-                )
-            } else {
-                ExpandedBar(
-                    scope = scope,
-                    selectedTabKey = selectedTabKey,
-                    mergeStandalone = mergeStandaloneWhenExpanded,
-                    accessory = expandedAccessory,
-                    isAccessoryShared = isAccessoryShared,
-                    colors = colors,
-                    shapes = shapes,
-                    sizes = sizes,
-                    elevations = elevations,
-                    tabBarContentModifier = tabBarContentModifier,
-                    animatedVisibilityScope = this@AnimatedContent
-                )
+        CompositionLocalProvider(LocalFoldFraction provides fold) {
+            AnimatedContent(
+                targetState = scrollConnection.isInline,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                contentAlignment = Alignment.BottomCenter
+            ) { isInline ->
+                if (isInline) {
+                    InlineBar(
+                        scope = scope,
+                        selectedTabKey = selectedTabKey,
+                        accessory = inlineAccessory,
+                        isAccessoryShared = isAccessoryShared,
+                        onInlineTabClick = { scrollConnection.expand() },
+                        colors = colors,
+                        shapes = shapes,
+                        sizes = sizes,
+                        elevations = elevations,
+                        tabBarContentModifier = tabBarContentModifier,
+                        animatedVisibilityScope = this@AnimatedContent
+                    )
+                } else {
+                    ExpandedBar(
+                        scope = scope,
+                        selectedTabKey = selectedTabKey,
+                        mergeStandalone = mergeStandaloneWhenExpanded,
+                        accessory = expandedAccessory,
+                        isAccessoryShared = isAccessoryShared,
+                        colors = colors,
+                        shapes = shapes,
+                        sizes = sizes,
+                        elevations = elevations,
+                        tabBarContentModifier = tabBarContentModifier,
+                        animatedVisibilityScope = this@AnimatedContent
+                    )
+                }
             }
         }
     }

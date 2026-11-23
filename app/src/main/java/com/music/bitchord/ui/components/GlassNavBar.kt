@@ -45,6 +45,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -60,6 +61,7 @@ import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.ui.components.floatingtabbar.FloatingTabBar
 import com.music.bitchord.ui.components.floatingtabbar.FloatingTabBarDefaults
 import com.music.bitchord.ui.components.floatingtabbar.FloatingTabBarScrollConnection
+import com.music.bitchord.ui.components.floatingtabbar.LocalFoldFraction
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
 import com.music.bitchord.playback.MusicOnlyPlayback
@@ -287,10 +289,12 @@ fun GlassNavBar(
  * The now playing controls docked into [GlassNavBar] as its accessory.
  *
  * Two densities of the same row rather than two components, so the shared
- * element carrying it between the bar's states has one thing to interpolate:
- * [isInline] drops the skip button and draws the play button smaller. The
- * artwork and the type are the same at both, as they are in Apple's accessory,
- * which only changes width between its two placements.
+ * element carrying it between the bar's states has one thing to interpolate.
+ * [isInline] says which density this copy is; the fold it sits on interpolates
+ * the play slot, the glyph and the skip button between them, so nothing in the
+ * row pops at the moment the states swap. The artwork and the type are the same
+ * at both, as they are in Apple's accessory, which only changes width between
+ * its two placements.
  *
  * The content is [MiniPlayer]'s — same artwork, same transport, same haptics —
  * and not Echo's, which reaches into a player connection this app doesn't have.
@@ -341,8 +345,19 @@ private fun GlassNowPlaying(
         fontSize = ACCESSORY_ARTIST_SIZE,
         letterSpacing = ACCESSORY_ARTIST_TRACKING,
     )
-    val glyphSlot = if (isInline) 32.dp else 40.dp
-    val glyphSize = if (isInline) 24.dp else EXPANDED_GLYPH_SIZE
+    // Where this copy of the row sits on the fold: 0 expanded, 1 inline. The
+    // inline copy enters at the end of it and is already at its own density, so
+    // there is nothing for it to interpolate — and it never reads the local, so
+    // the fold does not recompose it. The expanded copy narrows as the fold goes
+    // out and widens as it comes back, which is what the shared element's bounds
+    // are doing at the same moment. The window ends at .7 the way Apple's does —
+    // the contents settle before the bar does, rather than both stopping
+    // together.
+    val foldOut = if (isInline) 1f else smoothstep(LocalFoldFraction.current / 0.7f)
+    // 40 → 32 for the slot, 29 → 24 for the glyph: the expanded play button down
+    // to the inline one, both about Apple's.
+    val glyphSlot = 40.dp - 8.dp * foldOut
+    val glyphSize = EXPANDED_GLYPH_SIZE - 5.dp * foldOut
 
     Box(
         // Inline, the accessory is stretched to the row's height by the tab bar
@@ -391,7 +406,9 @@ private fun GlassNowPlaying(
                     // The artwork sits in the end of a capsule, which curves
                     // away from it; at 8dp its corner met the curve.
                     start = 16.dp,
-                    end = if (isInline) 8.dp else 12.dp,
+                    // Shrinking with the fold rather than jumping to the inline
+                    // row's 8dp, as Apple's does.
+                    end = 12.dp - 4.dp * foldOut,
                     // Expanded, the 40dp play button and these come to the 48dp
                     // Apple's accessory is.
                     top = 4.dp,
@@ -425,7 +442,7 @@ private fun GlassNowPlaying(
                     )
                 }
             }
-            Spacer(Modifier.width(if (isInline) 8.dp else 9.dp))
+            Spacer(Modifier.width(9.dp - 1.dp * foldOut))
             // Title and artist at both densities, as Apple Music has them, in its
             // small, openly spaced type (see [ACCESSORY_TITLE_SIZE]). The inline
             // row shares its width with the tab pill and the Search circle, so
@@ -450,7 +467,7 @@ private fun GlassNowPlaying(
                     CircularProgressIndicator(
                         color = contentColor,
                         strokeWidth = 2.dp,
-                        modifier = Modifier.size(if (isInline) 18.dp else 20.dp),
+                        modifier = Modifier.size(20.dp - 2.dp * foldOut),
                     )
                 }
             } else {
@@ -476,8 +493,19 @@ private fun GlassNowPlaying(
             }
             // Dropped inline: the collapsed row is sharing its width with the
             // tab pill and the Search circle, and the title is what has to
-            // survive that, not a second transport button.
-            if (!isInline) {
+            // survive that, not a second transport button. It shrinks out with
+            // the fold instead of vanishing when the states swap — fading first,
+            // then taking its width with it, so the title never jumps sideways.
+            // Apple's next button does the same 44 → 0.
+            val nextWidth = 44.dp * (1f - (foldOut * 1.6f).coerceIn(0f, 1f))
+            val nextAlpha = (1f - foldOut * 3f).coerceIn(0f, 1f)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .width(nextWidth)
+                    .clipToBounds()
+                    .graphicsLayer { alpha = nextAlpha },
+            ) {
                 // Glyph centres 44dp apart, as Apple's are.
                 Spacer(Modifier.width(4.dp))
                 IconButton(
@@ -486,7 +514,8 @@ private fun GlassNowPlaying(
                         nextMotion.onTap()
                         onNext()
                     },
-                    enabled = !controlsLocked,
+                    // Invisible at zero alpha is still a hit target; don't.
+                    enabled = !controlsLocked && nextAlpha > 0f,
                     modifier = Modifier.size(glyphSlot),
                 ) {
                     MiniPlayerNextGlyph(
@@ -502,6 +531,15 @@ private fun GlassNowPlaying(
 /** The collapsed row's margin at either side of the screen, and its items' spacing. */
 private val INLINE_GUTTER = 28.dp
 private val INLINE_SPACING = 14.dp
+
+/**
+ * The fold's window, 0 → 1 with zero velocity at each end, so nothing in the
+ * row starts or stops abruptly.
+ */
+private fun smoothstep(x: Float): Float {
+    val v = x.coerceIn(0f, 1f)
+    return v * v * (3f - 2f * v)
+}
 
 /**
  * Half the difference between the expanded tab row, 62dp, and the collapsed
