@@ -555,8 +555,11 @@ abstract class BundleWearApk : DefaultTask() {
         val out = outputDir.get().asFile.resolve("wear")
         out.deleteRecursively()
         out.mkdirs()
-        val apk = apks.asFileTree.matching { include("*.apk") }.files.singleOrNull()
-            ?: throw GradleException("Expected exactly one watch APK in ${apks.files}")
+        // Newest wins: a stale outputs/ copy must never beat a fresh intermediates/ one,
+        // or the bundled watch APK would disagree with what the Data Layer expects.
+        val apk = apks.asFileTree.matching { include("*.apk") }.files
+            .maxByOrNull { it.lastModified() }
+            ?: throw GradleException("Expected a watch APK in ${apks.files}")
         val target = out.resolve("BitChordWear.apk")
         apk.copyTo(target, overwrite = true)
         val digest = MessageDigest.getInstance("SHA-256")
@@ -581,7 +584,12 @@ if (providers.gradleProperty("bitchord.bundleWear").orNull != "false" && findPro
         val cap = variant.name.replaceFirstChar { it.uppercase() }
         val bundle = tasks.register<BundleWearApk>("bundleWearApk$cap") {
             dependsOn(":wearos:assemble$cap")
+            // Android Studio never republishes to outputs/apk for :wearos — its injected
+            // properties make packageDevDebug re-run, which wipes that copy and leaves only
+            // intermediates/apk (AGP's own apk_ide_redirect_file points there for wearos).
+            // CLI and CI publish to outputs. Read both so either build source can bundle.
             apks.from(rootProject.layout.projectDirectory.dir("wearos/build/outputs/apk/$flavor/$type"))
+            apks.from(rootProject.layout.projectDirectory.dir("wearos/build/intermediates/apk/$flavor/$type"))
         }
         variant.sources.assets?.addGeneratedSourceDirectory(bundle, BundleWearApk::outputDir)
     }
