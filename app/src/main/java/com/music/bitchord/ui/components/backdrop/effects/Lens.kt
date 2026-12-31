@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.util.fastCoerceAtLeast
 import androidx.compose.ui.util.fastCoerceAtMost
+import com.music.bitchord.ui.components.GlassLobes
 import com.music.bitchord.ui.components.backdrop.BackdropEffectScope
 import com.music.bitchord.ui.components.backdrop.internal.RoundedRectRefractionShaderString
 import com.music.bitchord.ui.components.backdrop.internal.RoundedRectRefractionWithDispersionShaderString
@@ -26,10 +27,9 @@ fun BackdropEffectScope.lens(
     @FloatRange(from = 0.0) refractionAmount: Float,
     depthEffect: Boolean = false,
     chromaticAberration: Boolean = false,
-    // Off, upstream: the depth radial comes from the surface's centre and the
-    // fringes follow the sign of x*y. On a wide pill both shear, so callers
-    // whose surface is a pill pass this instead.
-    pillAware: Boolean = false
+    pillAware: Boolean = false,
+    @FloatRange(from = 0.0) zoom: Float = 1f,
+    lobes: GlassLobes? = null,
 ) {
     if (!isRuntimeShaderSupported()) return
     if (refractionHeight <= 0f || refractionAmount <= 0f) return
@@ -38,9 +38,9 @@ fun BackdropEffectScope.lens(
         padding = (padding - refractionHeight).fastCoerceAtLeast(0f)
     }
 
-    val cornerRadii = cornerRadii
+    val legacyCornerRadii = if (lobes == null) cornerRadii else null
     val effect =
-        if (cornerRadii != null) {
+        if (lobes != null || legacyCornerRadii != null) {
             val shader =
                 if (!chromaticAberration) {
                     obtainRuntimeShader(
@@ -56,11 +56,39 @@ fun BackdropEffectScope.lens(
             shader.apply {
                 setFloatUniform("size", size.width, size.height)
                 setFloatUniform("offset", -padding, -padding)
-                setFloatUniform("cornerRadii", cornerRadii)
+                setFloatUniform("cornerRadii", legacyCornerRadii ?: FloatArray(4))
                 setFloatUniform("refractionHeight", refractionHeight)
                 setFloatUniform("refractionAmount", -refractionAmount)
                 setFloatUniform("depthEffect", if (depthEffect) 1f else 0f)
                 setFloatUniform("pillDepth", if (pillAware) 1f else 0f)
+                setFloatUniform("zoom", zoom)
+                if (lobes != null) {
+                    setFloatUniform("explicitRect", 1f)
+                    setFloatUniform(
+                        "rect",
+                        lobes.primary.left,
+                        lobes.primary.top,
+                        lobes.primary.width,
+                        lobes.primary.height,
+                    )
+                    setFloatUniform("radius", lobes.primaryRadius)
+                    setFloatUniform(
+                        "m2",
+                        lobes.secondary.left,
+                        lobes.secondary.top,
+                        lobes.secondary.width,
+                        lobes.secondary.height,
+                    )
+                    setFloatUniform("m2r", lobes.secondaryRadius)
+                    setFloatUniform("mk", lobes.blend)
+                } else {
+                    setFloatUniform("explicitRect", 0f)
+                    setFloatUniform("rect", 0f, 0f, 0f, 0f)
+                    setFloatUniform("radius", 0f)
+                    setFloatUniform("m2", 0f, 0f, 0f, 0f)
+                    setFloatUniform("m2r", 0f)
+                    setFloatUniform("mk", 0f)
+                }
                 if (chromaticAberration) {
                     setFloatUniform("chromaticAberration", 1f)
                 }

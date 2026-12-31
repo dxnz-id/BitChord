@@ -29,6 +29,14 @@ import org.intellij.lang.annotations.Language
 
 @Language("AGSL")
 private const val RoundedRectSDF = """
+float2 nrm(float2 v) {
+    float l = length(v);
+    if (l > 0.00001) {
+        return v / l;
+    }
+    return float2(0.0);
+}
+
 float radiusAt(float2 coord, float4 radii) {
     if (coord.x >= 0.0) {
         if (coord.y <= 0.0) return radii.y;
@@ -39,17 +47,17 @@ float radiusAt(float2 coord, float4 radii) {
     }
 }
 
-float sdRoundedRect(float2 coord, float2 halfSize, float radius) {
-    float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
-    float outside = length(max(cornerCoord, 0.0)) - radius;
+float sdRoundedRect(float2 coord, float2 halfSize, float r) {
+    float2 cornerCoord = abs(coord) - (halfSize - float2(r));
+    float outside = length(max(cornerCoord, 0.0)) - r;
     float inside = min(max(cornerCoord.x, cornerCoord.y), 0.0);
     return outside + inside;
 }
 
-float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
-    float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
+float2 gradSdRoundedRect(float2 coord, float2 halfSize, float r) {
+    float2 cornerCoord = abs(coord) - (halfSize - float2(r));
     if (cornerCoord.x >= 0.0 || cornerCoord.y >= 0.0) {
-        return sign(coord) * normalize(max(cornerCoord, 0.0));
+        return sign(coord) * nrm(max(cornerCoord, 0.0));
     } else {
         float gradX = step(cornerCoord.y, cornerCoord.x);
         return sign(coord) * float2(gradX, 1.0 - gradX);
@@ -67,6 +75,13 @@ uniform float refractionHeight;
 uniform float refractionAmount;
 uniform float depthEffect;
 uniform float pillDepth;
+uniform float zoom;
+uniform float explicitRect;
+uniform float4 rect;
+uniform float radius;
+uniform float4 m2;
+uniform float m2r;
+uniform float mk;
 
 $RoundedRectSDF
 
@@ -74,41 +89,79 @@ float circleMap(float x) {
     return 1.0 - sqrt(1.0 - x * x);
 }
 
-// The depth effect pushes the surface toward the viewer along a radial, which
-// reads correctly on a square-ish surface. On a wide pill that radial shears
-// sideways, so with pillDepth it comes from the nearest point of the inner core
-// instead. The guard keeps the centre of that core from normalizing a zero
-// vector — inside it the SDF gradient alone is the answer.
-float2 refractionRadial(float2 centeredCoord, float2 halfSize, float radius, float pillAware) {
+float2 zoomedCoord(float2 p, float2 center, float amount) {
+    return center + (p - center) / max(amount, 0.0001);
+}
+
+float2 refractionRadial(float2 centeredCoord, float2 halfSize, float r, float pillAware) {
     if (pillAware > 0.5) {
-        float rr = min(radius, min(halfSize.x, halfSize.y));
+        float rr = min(r, min(halfSize.x, halfSize.y));
         float2 v = centeredCoord - clamp(centeredCoord, -(halfSize - rr), halfSize - rr);
         if (length(v) > 0.0001) {
             return normalize(v);
         }
         return float2(0.0);
     }
-    return normalize(centeredCoord);
+    return nrm(centeredCoord);
 }
 
 half4 main(float2 coord) {
     float2 halfSize = size * 0.5;
-    float2 centeredCoord = (coord + offset) - halfSize;
-    float radius = radiusAt(coord, cornerRadii);
-    
-    float sd = sdRoundedRect(centeredCoord, halfSize, radius);
+    float2 zoomCenter = halfSize - offset;
+    float2 p = coord + offset;
+    float2 centeredCoord = p - halfSize;
+
+    float2 primaryCoord = centeredCoord;
+    float2 primaryHalf = halfSize;
+    float primaryRadius = 0.0;
+    float2 grad1 = float2(0.0);
+    if (explicitRect > 0.5) {
+        float2 hs = 0.5 * rect.zw;
+        primaryCoord = p - rect.xy - hs;
+        primaryHalf = hs;
+        primaryRadius = min(radius, min(hs.x, hs.y));
+        grad1 = gradSdRoundedRect(primaryCoord, primaryHalf, min(primaryRadius * 1.5, min(primaryHalf.x, primaryHalf.y)));
+    } else {
+        primaryRadius = radiusAt(coord, cornerRadii);
+        grad1 = gradSdRoundedRect(centeredCoord, halfSize, min(primaryRadius * 1.5, min(halfSize.x, halfSize.y)));
+    }
+
+    float sd = sdRoundedRect(primaryCoord, primaryHalf, primaryRadius);
+    float2 grad2 = float2(0.0);
+    float2 secondaryCoord = float2(0.0);
+    float unionBlend = 1.0;
+    float isUnion = 0.0;
+    if (explicitRect > 0.5 && mk > 0.0) {
+        isUnion = 1.0;
+        float2 hs2 = 0.5 * m2.zw;
+        secondaryCoord = p - m2.xy - hs2;
+        float r2 = min(m2r, min(hs2.x, hs2.y));
+        float sd2 = sdRoundedRect(secondaryCoord, hs2, r2);
+        unionBlend = clamp(0.5 + 0.5 * (sd2 - sd) / mk, 0.0, 1.0);
+        sd = mix(sd2, sd, unionBlend) - mk * unionBlend * (1.0 - unionBlend);
+        grad2 = gradSdRoundedRect(secondaryCoord, hs2, r2);
+    }
     if (-sd >= refractionHeight) {
-        return content.eval(coord);
+        return content.eval(zoomedCoord(coord, zoomCenter, zoom));
     }
     sd = min(sd, 0.0);
-    
+
     float d = circleMap(1.0 - -sd / refractionHeight) * refractionAmount;
-    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
-    float2 radial = refractionRadial(centeredCoord, halfSize, radius, pillDepth);
-    float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * radial);
-    
+    float2 radial = refractionRadial(primaryCoord, primaryHalf, primaryRadius, pillDepth);
+    if (isUnion > 0.5) {
+        radial = mix(nrm(secondaryCoord), radial, unionBlend);
+    }
+    float2 gradBase = grad1;
+    float gradFactor = 1.0;
+    if (isUnion > 0.5) {
+        gradBase = mix(grad2, grad1, unionBlend);
+        gradFactor = smoothstep(0.0, 0.7, length(gradBase));
+        gradBase = nrm(gradBase);
+    }
+    float2 grad = nrm(gradBase + depthEffect * radial) * gradFactor;
+
     float2 refractedCoord = coord + d * grad;
-    return content.eval(refractedCoord);
+    return content.eval(zoomedCoord(refractedCoord, zoomCenter, zoom));
 }"""
 
 @Language("AGSL")
@@ -123,6 +176,13 @@ uniform float refractionAmount;
 uniform float depthEffect;
 uniform float chromaticAberration;
 uniform float pillDepth;
+uniform float zoom;
+uniform float explicitRect;
+uniform float4 rect;
+uniform float radius;
+uniform float4 m2;
+uniform float m2r;
+uniform float mk;
 
 $RoundedRectSDF
 
@@ -130,77 +190,115 @@ float circleMap(float x) {
     return 1.0 - sqrt(1.0 - x * x);
 }
 
-// See the refraction shader: the radial is the surface's own centre there, and
-// the nearest point of the inner core on a wide pill, where a centre radial
-// shears sideways.
-float2 refractionRadial(float2 centeredCoord, float2 halfSize, float radius, float pillAware) {
+float2 zoomedCoord(float2 p, float2 center, float amount) {
+    return center + (p - center) / max(amount, 0.0001);
+}
+
+float2 refractionRadial(float2 centeredCoord, float2 halfSize, float r, float pillAware) {
     if (pillAware > 0.5) {
-        float rr = min(radius, min(halfSize.x, halfSize.y));
+        float rr = min(r, min(halfSize.x, halfSize.y));
         float2 v = centeredCoord - clamp(centeredCoord, -(halfSize - rr), halfSize - rr);
         if (length(v) > 0.0001) {
             return normalize(v);
         }
         return float2(0.0);
     }
-    return normalize(centeredCoord);
+    return nrm(centeredCoord);
 }
 
 half4 main(float2 coord) {
     float2 halfSize = size * 0.5;
-    float2 centeredCoord = (coord + offset) - halfSize;
-    float radius = radiusAt(coord, cornerRadii);
-    
-    float sd = sdRoundedRect(centeredCoord, halfSize, radius);
+    float2 zoomCenter = halfSize - offset;
+    float2 p = coord + offset;
+    float2 centeredCoord = p - halfSize;
+
+    float2 primaryCoord = centeredCoord;
+    float2 primaryHalf = halfSize;
+    float primaryRadius = 0.0;
+    float2 grad1 = float2(0.0);
+    if (explicitRect > 0.5) {
+        float2 hs = 0.5 * rect.zw;
+        primaryCoord = p - rect.xy - hs;
+        primaryHalf = hs;
+        primaryRadius = min(radius, min(hs.x, hs.y));
+        grad1 = gradSdRoundedRect(primaryCoord, primaryHalf, min(primaryRadius * 1.5, min(primaryHalf.x, primaryHalf.y)));
+    } else {
+        primaryRadius = radiusAt(coord, cornerRadii);
+        grad1 = gradSdRoundedRect(centeredCoord, halfSize, min(primaryRadius * 1.5, min(halfSize.x, halfSize.y)));
+    }
+
+    float sd = sdRoundedRect(primaryCoord, primaryHalf, primaryRadius);
+    float2 grad2 = float2(0.0);
+    float2 secondaryCoord = float2(0.0);
+    float unionBlend = 1.0;
+    float isUnion = 0.0;
+    if (explicitRect > 0.5 && mk > 0.0) {
+        isUnion = 1.0;
+        float2 hs2 = 0.5 * m2.zw;
+        secondaryCoord = p - m2.xy - hs2;
+        float r2 = min(m2r, min(hs2.x, hs2.y));
+        float sd2 = sdRoundedRect(secondaryCoord, hs2, r2);
+        unionBlend = clamp(0.5 + 0.5 * (sd2 - sd) / mk, 0.0, 1.0);
+        sd = mix(sd2, sd, unionBlend) - mk * unionBlend * (1.0 - unionBlend);
+        grad2 = gradSdRoundedRect(secondaryCoord, hs2, r2);
+    }
     if (-sd >= refractionHeight) {
-        return content.eval(coord);
+        return content.eval(zoomedCoord(coord, zoomCenter, zoom));
     }
     sd = min(sd, 0.0);
-    
+
     float d = circleMap(1.0 - -sd / refractionHeight) * refractionAmount;
-    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
-    float2 radial = refractionRadial(centeredCoord, halfSize, radius, pillDepth);
-    float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * radial);
-    
+    float2 radial = refractionRadial(primaryCoord, primaryHalf, primaryRadius, pillDepth);
+    if (isUnion > 0.5) {
+        radial = mix(nrm(secondaryCoord), radial, unionBlend);
+    }
+    float2 gradBase = grad1;
+    float gradFactor = 1.0;
+    if (isUnion > 0.5) {
+        gradBase = mix(grad2, grad1, unionBlend);
+        gradFactor = smoothstep(0.0, 0.7, length(gradBase));
+        gradBase = nrm(gradBase);
+    }
+    float2 grad = nrm(gradBase + depthEffect * radial) * gradFactor;
+
     float2 refractedCoord = coord + d * grad;
-    // The fringes follow the sign of x*y, so each quadrant disperses the other
-    // way. That is right on a squarish bar and wrong on a pill, where one
-    // consistent direction along the refraction is what reads as glass.
     float dispersionIntensity = chromaticAberration *
-        (pillDepth > 0.5
-            ? 0.5
-            : ((centeredCoord.x * centeredCoord.y) / (halfSize.x * halfSize.y)));
+        ((primaryCoord.x * primaryCoord.y) / (primaryHalf.x * primaryHalf.y));
+    if (pillDepth > 0.5) {
+        dispersionIntensity = chromaticAberration * 0.5;
+    }
     float2 dispersedCoord = d * grad * dispersionIntensity;
     
     half4 color = half4(0.0);
     
-    half4 red = content.eval(refractedCoord + dispersedCoord);
+    half4 red = content.eval(zoomedCoord(refractedCoord + dispersedCoord, zoomCenter, zoom));
     color.r += red.r / 3.5;
     color.a += red.a / 7.0;
     
-    half4 orange = content.eval(refractedCoord + dispersedCoord * (2.0 / 3.0));
+    half4 orange = content.eval(zoomedCoord(refractedCoord + dispersedCoord * (2.0 / 3.0), zoomCenter, zoom));
     color.r += orange.r / 3.5;
     color.g += orange.g / 7.0;
     color.a += orange.a / 7.0;
     
-    half4 yellow = content.eval(refractedCoord + dispersedCoord * (1.0 / 3.0));
+    half4 yellow = content.eval(zoomedCoord(refractedCoord + dispersedCoord * (1.0 / 3.0), zoomCenter, zoom));
     color.r += yellow.r / 3.5;
     color.g += yellow.g / 3.5;
     color.a += yellow.a / 7.0;
     
-    half4 green = content.eval(refractedCoord);
+    half4 green = content.eval(zoomedCoord(refractedCoord, zoomCenter, zoom));
     color.g += green.g / 3.5;
     color.a += green.a / 7.0;
     
-    half4 cyan = content.eval(refractedCoord - dispersedCoord * (1.0 / 3.0));
+    half4 cyan = content.eval(zoomedCoord(refractedCoord - dispersedCoord * (1.0 / 3.0), zoomCenter, zoom));
     color.g += cyan.g / 3.5;
     color.b += cyan.b / 3.0;
     color.a += cyan.a / 7.0;
     
-    half4 blue = content.eval(refractedCoord - dispersedCoord * (2.0 / 3.0));
+    half4 blue = content.eval(zoomedCoord(refractedCoord - dispersedCoord * (2.0 / 3.0), zoomCenter, zoom));
     color.b += blue.b / 3.0;
     color.a += blue.a / 7.0;
     
-    half4 purple = content.eval(refractedCoord - dispersedCoord);
+    half4 purple = content.eval(zoomedCoord(refractedCoord - dispersedCoord, zoomCenter, zoom));
     color.r += purple.r / 7.0;
     color.b += purple.b / 3.0;
     color.a += purple.a / 7.0;

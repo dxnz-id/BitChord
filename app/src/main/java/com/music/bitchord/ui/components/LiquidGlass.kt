@@ -15,13 +15,16 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -191,31 +194,51 @@ fun Modifier.liquidGlassRim(shape: CornerBasedShape): Modifier {
     )
 }
 
-/**
- * Renders this composable as a liquid glass surface sampling [LocalAppBackdrop]:
- * vibrancy, blur and lens refraction, then a theme-adaptive surface tint (light
- * glass on light theme, dark on dark). Returns the receiver unchanged on devices
- * without RenderEffect support — callers should still gate on [isGlassSupported]
- * to fall back to the regular Haze treatment there.
- *
- * Under "reduce dynamic blur" the surface is filled solid instead, which is what
- * that setting promises everywhere else in the app. It is checked here rather
- * than at each call site so there is one answer to it: [MainActivity] also stops
- * recording the backdrop layer when it is on, and a surface that still tried to
- * sample would be sampling a layer nothing is drawing into.
- *
- * Under [AppSettings.glassPerformance] the lens goes and the blur frosts instead,
- * for phones that can't spare the refraction shader. The vibrancy, tint, rim and
- * shadow are the same either way.
- *
- * [shape] is restricted to [CornerBasedShape] because the backdrop's lens effect
- * throws for any other shape type.
- */
+@Immutable
+data class GlassLobes(
+    val primary: Rect,
+    val secondary: Rect,
+    val primaryRadius: Float,
+    val secondaryRadius: Float,
+    val blend: Float,
+)
+
+internal fun GlassLobes.scaled(scale: Float): GlassLobes = GlassLobes(
+    primary = Rect(
+        primary.left * scale,
+        primary.top * scale,
+        primary.right * scale,
+        primary.bottom * scale,
+    ),
+    secondary = Rect(
+        secondary.left * scale,
+        secondary.top * scale,
+        secondary.right * scale,
+        secondary.bottom * scale,
+    ),
+    primaryRadius = primaryRadius * scale,
+    secondaryRadius = secondaryRadius * scale,
+    blend = blend * scale,
+)
+
 @Composable
 fun Modifier.liquidGlass(
     shape: CornerBasedShape,
-    /** Drawn over the glass in place of the theme's default tint, when set. */
     surfaceTint: Color? = null,
+): Modifier = liquidGlassImpl(shape = shape, lobes = null, surfaceTint = surfaceTint)
+
+@Composable
+fun Modifier.liquidGlass(
+    shape: Shape,
+    lobes: GlassLobes?,
+    surfaceTint: Color? = null,
+): Modifier = liquidGlassImpl(shape = shape, lobes = lobes, surfaceTint = surfaceTint)
+
+@Composable
+private fun Modifier.liquidGlassImpl(
+    shape: Shape,
+    lobes: GlassLobes?,
+    surfaceTint: Color?,
 ): Modifier {
     if (!isGlassSupported()) return this
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
@@ -252,6 +275,7 @@ fun Modifier.liquidGlass(
                     depthEffect = true,
                     chromaticAberration = true,
                     pillAware = true,
+                    lobes = lobes?.scaled(resolutionScale),
                 )
             }
         },

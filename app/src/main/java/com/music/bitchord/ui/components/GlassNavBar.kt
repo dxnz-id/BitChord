@@ -5,14 +5,10 @@
  * BitChord's own tabs, song model, transport and haptics are wired through it in
  * place of Echo's Screens routing and PlayerConnection.
  */
-@file:OptIn(ExperimentalSharedTransitionApi::class)
-
 package com.music.bitchord.ui.components
 
-import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -24,11 +20,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Pause
@@ -47,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.res.stringResource
@@ -58,40 +57,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.playback.MusicOnlyPlayback
 import com.music.bitchord.ui.components.floatingtabbar.FloatingTabBar
 import com.music.bitchord.ui.components.floatingtabbar.FloatingTabBarDefaults
 import com.music.bitchord.ui.components.floatingtabbar.FloatingTabBarScrollConnection
 import com.music.bitchord.ui.components.floatingtabbar.LocalFoldFraction
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
-import com.music.bitchord.playback.MusicOnlyPlayback
+import com.music.bitchord.ui.player.AndroidMusicVideo
 import com.music.bitchord.ui.player.PlayerDock
-import com.music.bitchord.ui.player.rememberPlayerSkipMotion
 import com.music.bitchord.ui.player.PlayerPlayPauseGlyph
 import com.music.bitchord.ui.player.rememberPlayerPlayPauseMotion
-import com.music.bitchord.ui.player.AndroidMusicVideo
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.layout.fillMaxSize
+import com.music.bitchord.ui.player.rememberPlayerSkipMotion
 
-/**
- * The liquid glass navigation bar: the iOS 26 shape where the now playing
- * controls and the tabs are one component rather than two stacked bars.
- *
- * Expanded, it is a full width now playing pill sitting over the tab pill, with
- * Search as the pill's last tab. Scrolling down collapses it inline — the tabs
- * fold down to just the selected one, the now playing controls narrow into the
- * gap between it and Search, and the whole thing becomes a single row the width
- * of the screen. Scrolling back up expands it. The fold is driven by
- * [scrollConnection], which the page's scroll has to be dispatched into for any
- * of this to move; see MainActivity's `nestedScroll`.
- *
- * Every surface here samples the app backdrop through [Modifier.liquidGlass], so
- * this is only ever used where that is supported and switched on — off either,
- * MainActivity draws [MiniPlayer] and [FloatingBottomBar] instead.
- *
- * [song] null means nothing is playing, and the accessory is simply absent: the
- * bar is then the tab pill and Search alone, and the collapse still works.
- */
 @Composable
 fun GlassNavBar(
     tabs: List<BottomTab>,
@@ -105,45 +83,50 @@ fun GlassNavBar(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     onExpand: () -> Unit,
-    /** @see com.music.bitchord.data.listentogether.ListenTogether.State.controlsLocked */
     controlsLocked: Boolean = false,
     onBlockedControl: () -> Unit = {},
-    /** Where the player's artwork lands when it closes into this bar. */
     dock: PlayerDock? = null,
-    /** Dragging the bar's player up into the full player. */
     pull: MiniPlayerPull? = null,
-    /** False while the expanded player covers either accessory density. */
     animationsActive: Boolean = true,
     modifier: Modifier = Modifier,
-    /** Called when the user taps the currently active tab (scroll-to-top). */
     onActiveTabTap: () -> Unit = {},
     autoMixArtwork: (@Composable (String?, Modifier) -> Unit)? = null,
 ) {
-    // Held for the same reason [tabs] is. The glass factory below closes over
-    // this shape, and a fresh RoundedCornerShape each pass means a fresh factory
-    // lambda, which the tab bar sees as a changed argument and recomposes on.
     val pillShape = remember { RoundedCornerShape(percent = 50) }
     val contentColor = glassContentColor()
-    val selectedColor = contentColor
-    val unselectedColor = contentColor.copy(alpha = 0.65f)
     val haptics = rememberHaptics()
-
-    // The tab content lambdas below are captured once per contentKey and held
-    // until it changes, so a click handler that reached back to this call's
-    // `onTabSelected` would go stale the moment anything it closes over moved.
-    // Held through a state that is always current instead, which also keeps the
-    // handler out of the key.
     val currentOnTabSelected by rememberUpdatedState(onTabSelected)
-
-    // Search is the odd one out when collapsed: a circle of its own at the end
-    // of the row. It is the last tab in BitChord's order, which is where the
-    // shape wants it anyway. Expanded, it is folded back into the pill.
     val standaloneIndex = tabs.lastIndex
 
-    // A factory, not a value — see the note in FloatingTabBar's header. Each of
-    // the three surfaces gets its own glass modifier and so its own shape cache.
-    // The theme's own glass tint, as the liquid top bar has it — no white wash.
-    val glassSurface: @Composable () -> Modifier = { Modifier.liquidGlass(shape = pillShape) }
+    val glassSurface: @Composable (Shape, GlassLobes?) -> Modifier = { shape, lobes ->
+        if (lobes != null) {
+            Modifier.liquidGlass(shape = shape, lobes = lobes)
+        } else {
+            Modifier.liquidGlass(shape = shape as CornerBasedShape)
+        }
+    }
+
+    val accessory: (@Composable (Modifier) -> Unit)? = song?.let { current ->
+        { accessoryModifier ->
+            GlassNowPlaying(
+                song = current,
+                isPlaying = isPlaying,
+                isLoading = isLoading,
+                animationsActive = animationsActive,
+                contentColor = contentColor,
+                onPlayPause = onPlayPause,
+                onNext = onNext,
+                onPrevious = onPrevious,
+                onExpand = onExpand,
+                controlsLocked = controlsLocked,
+                onBlockedControl = onBlockedControl,
+                dock = dock,
+                pull = pull,
+                modifier = accessoryModifier.then(glassSurface(pillShape, null)),
+                autoMixArtwork = autoMixArtwork,
+            )
+        }
+    }
 
     FloatingTabBar(
         selectedTabKey = selectedIndex,
@@ -154,79 +137,19 @@ fun GlassNavBar(
             .padding(bottom = NAV_BAR_LIFT)
             .fillMaxWidth(),
         tabBarContentModifier = glassSurface,
-        inlineAccessory = song?.let { current ->
-            { accessoryModifier, _ ->
-                GlassNowPlaying(
-                    song = current,
-                    isInline = true,
-                    isPlaying = isPlaying,
-                    isLoading = isLoading,
-                    animationsActive = animationsActive,
-                    contentColor = contentColor,
-                    onPlayPause = onPlayPause,
-                    onNext = onNext,
-                    onPrevious = onPrevious,
-                    onExpand = onExpand,
-                    controlsLocked = controlsLocked,
-                    onBlockedControl = onBlockedControl,
-                    dock = dock,
-                    pull = pull,
-                    modifier = accessoryModifier.then(glassSurface()),
-                    autoMixArtwork = autoMixArtwork,
-                )
-            }
-        },
-        expandedAccessory = song?.let { current ->
-            { accessoryModifier, _ ->
-                GlassNowPlaying(
-                    song = current,
-                    isInline = false,
-                    isPlaying = isPlaying,
-                    isLoading = isLoading,
-                    animationsActive = animationsActive,
-                    contentColor = contentColor,
-                    onPlayPause = onPlayPause,
-                    onNext = onNext,
-                    onPrevious = onPrevious,
-                    onExpand = onExpand,
-                    controlsLocked = controlsLocked,
-                    onBlockedControl = onBlockedControl,
-                    dock = dock,
-                    pull = pull,
-                    modifier = accessoryModifier.fillMaxWidth().then(glassSurface()),
-                    autoMixArtwork = autoMixArtwork,
-                )
-            }
-        },
-        // Transparent: the glass surface underneath is the background, and a
-        // colour over it would be the thing you saw instead of the backdrop.
+        accessory = accessory,
         colors = FloatingTabBarDefaults.colors(
             backgroundColor = Color.Transparent,
             accessoryBackgroundColor = Color.Transparent,
             indicatorColor = glassIndicatorColor(),
         ),
-        // Flat, because the glass is not. Every surface here already draws its
-        // own [Shadow.Default] as part of the backdrop pass, and the library's
-        // Modifier.shadow on top of that is a second offscreen layer and a
-        // second shadow render for each of them — three at rest, six mid-fold,
-        // paying twice for a shadow you can only see once.
         elevations = FloatingTabBarDefaults.elevations(
             inlineElevation = 0.dp,
             expandedElevation = 0.dp,
         ),
-        // Expanded, this is meant to be the plain [FloatingBottomBar] with a
-        // different material — same outer width, same pill inset, same tab
-        // padding, same glyph — so the two bars measure identically and the
-        // toggle changes the surface rather than the layout. The horizontal tab
-        // padding is gone with it: the tabs divide the pill by weight now, the
-        // way the plain bar's do, so a per-tab horizontal padding would only
-        // inset the ripple.
         sizes = FloatingTabBarDefaults.sizes(
             tabBarContentPadding = PaddingValues(PILL_INSET),
             tabExpandedContentPadding = PaddingValues(vertical = TAB_VERTICAL_PADDING),
-            // Collapsed, Apple's row is narrower and more spaced: 48pt circles
-            // 28pt in from the screen's sides, 14pt apart, centred on the line
-            // the expanded bar's middle runs along.
             inlineComponentSpacing = INLINE_SPACING,
             inlineBarPadding = PaddingValues(
                 start = INLINE_GUTTER - NAV_BAR_GUTTER,
@@ -234,18 +157,13 @@ fun GlassNavBar(
                 bottom = INLINE_LIFT,
             ),
         ),
-        // Held too: this is declared `Any?`, so a fresh list every pass is a
-        // changed argument by identity and defeats skipping on its own.
         contentKey = remember(selectedIndex, tabs, contentColor) {
             listOf(selectedIndex, tabs, contentColor)
         },
-        // Expanded, Search shares the tab pill; collapsed, it is the circle at
-        // the end of the row.
-        mergeStandaloneWhenExpanded = true,
     ) {
         tabs.forEachIndexed { index, tab ->
             val isSelected = index == selectedIndex
-            val tint = if (isSelected) selectedColor else unselectedColor
+            val tint = contentColor
             val onClick = {
                 if (isSelected) {
                     onActiveTabTap()
@@ -269,14 +187,10 @@ fun GlassNavBar(
                     color = tint,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    // The library's Tab stacks the glyph and the label
-                    // with nothing between them; the plain bar spaces
-                    // them, and this is where that gap goes.
                     modifier = Modifier.padding(top = TAB_ICON_LABEL_GAP),
                 )
             }
             if (index == standaloneIndex) {
-                // Titled for the expanded bar, where it is the pill's last tab.
                 standaloneTab(key = index, icon = icon, onClick = onClick, title = title)
             } else {
                 tab(key = index, icon = icon, title = title, onClick = onClick)
@@ -285,26 +199,9 @@ fun GlassNavBar(
     }
 }
 
-/**
- * The now playing controls docked into [GlassNavBar] as its accessory.
- *
- * Two densities of the same row rather than two components, so the shared
- * element carrying it between the bar's states has one thing to interpolate.
- * [isInline] says which density this copy is; the fold it sits on interpolates
- * the play slot, the glyph and the skip button between them, so nothing in the
- * row pops at the moment the states swap. The artwork and the type are the same
- * at both, as they are in Apple's accessory, which only changes width between
- * its two placements.
- *
- * The content is [MiniPlayer]'s — same artwork, same transport, same haptics —
- * and not Echo's, which reaches into a player connection this app doesn't have.
- * The press response is Echo's, and belongs to the glass rather than the row:
- * a surface you can push on is the whole point of the material.
- */
 @Composable
 private fun GlassNowPlaying(
     song: Song,
-    isInline: Boolean,
     isPlaying: Boolean,
     isLoading: Boolean,
     animationsActive: Boolean,
@@ -345,35 +242,14 @@ private fun GlassNowPlaying(
         fontSize = ACCESSORY_ARTIST_SIZE,
         letterSpacing = ACCESSORY_ARTIST_TRACKING,
     )
-    // Where this copy of the row sits on the fold: 0 expanded, 1 inline. The
-    // inline copy enters at the end of it and is already at its own density, so
-    // there is nothing for it to interpolate — and it never reads the local, so
-    // the fold does not recompose it. The expanded copy narrows as the fold goes
-    // out and widens as it comes back, which is what the shared element's bounds
-    // are doing at the same moment. The window ends at .7 the way Apple's does —
-    // the contents settle before the bar does, rather than both stopping
-    // together.
-    val foldOut = if (isInline) 1f else smoothstep(LocalFoldFraction.current / 0.7f)
-    // 40 → 32 for the slot, 29 → 24 for the glyph: the expanded play button down
-    // to the inline one, both about Apple's.
-    val glyphSlot = 40.dp - 8.dp * foldOut
-    val glyphSize = EXPANDED_GLYPH_SIZE - 5.dp * foldOut
+    val fold = LocalFoldFraction.current
+    val tA = 1f - (1f - fold) * (1f - fold)
+    val glyphSlot = 40.dp - 8.dp * tA
+    val glyphSize = EXPANDED_GLYPH_SIZE - 5.dp * tA
 
     Box(
-        // Inline, the accessory is stretched to the row's height by the tab bar
-        // (`fillMaxHeight` on a row measured at IntrinsicSize.Max), and this row
-        // is shorter than that — the tab pill beside it, with a 28dp glyph in
-        // 10dp of padding, is the tallest thing in the row and sets the height.
-        // A Box defaults to TopStart, so the artwork and the transport sat a
-        // couple of dp above the pill's centre line. Expanded the Box wraps its
-        // content, so centring is a no-op there.
         contentAlignment = Alignment.Center,
-        // The gestures and the tap belong to the whole glass surface, not the
-        // row centred in it. Inline, that row is shorter than the pill it sits
-        // in, and a pull started in the strip above or below it went nowhere —
-        // on a bar only 48dp tall to begin with.
         modifier = Modifier
-            // Outside the press scale, which it lifts along with everything else.
             .miniPlayerGestures(
                 pull = pull,
                 onNext = {
@@ -403,30 +279,24 @@ private fun GlassNowPlaying(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    // The artwork sits in the end of a capsule, which curves
-                    // away from it; at 8dp its corner met the curve.
                     start = 16.dp,
-                    // Shrinking with the fold rather than jumping to the inline
-                    // row's 8dp, as Apple's does.
-                    end = 12.dp - 4.dp * foldOut,
-                    // Expanded, the 40dp play button and these come to the 48dp
-                    // Apple's accessory is.
+                    end = 12.dp - 4.dp * tA,
                     top = 4.dp,
                     bottom = 4.dp,
                 ),
         ) {
-            // A music video plays in the cover's place at its own 16:9, as in
-            // the floating mini player; the full player takes it over when up.
             val showsPicture = song.isVideo && MusicOnlyPlayback.showsPicture(song.videoId)
             val artWidth by animateDpAsState(
-                targetValue = if (showsPicture && !VideoThumbnails.square) ACCESSORY_ART_SIZE * (16f / 9f) else ACCESSORY_ART_SIZE,
+                targetValue = if (showsPicture && !VideoThumbnails.square) {
+                    ACCESSORY_ART_SIZE * (16f / 9f)
+                } else {
+                    ACCESSORY_ART_SIZE
+                },
                 label = "glassMiniArtWidth",
             )
             Box(
                 modifier = Modifier
                     .size(width = artWidth, height = ACCESSORY_ART_SIZE)
-                    // Whichever of the two densities is on screen is the one
-                    // the player flies to: only one is composed at rest.
                     .playerDockArt(dock, ACCESSORY_ART_CORNER)
                     .clip(RoundedCornerShape(ACCESSORY_ART_CORNER))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
@@ -442,11 +312,7 @@ private fun GlassNowPlaying(
                     )
                 }
             }
-            Spacer(Modifier.width(9.dp - 1.dp * foldOut))
-            // Title and artist at both densities, as Apple Music has them, in its
-            // small, openly spaced type (see [ACCESSORY_TITLE_SIZE]). The inline
-            // row shares its width with the tab pill and the Search circle, so
-            // a long line fades out at its end, as Apple's does.
+            Spacer(Modifier.width(9.dp - 1.dp * tA))
             Column(Modifier.weight(1f)) {
                 val secondary = contentColor.copy(alpha = 0.7f)
                 ExplicitSongTitle(
@@ -467,7 +333,7 @@ private fun GlassNowPlaying(
                     CircularProgressIndicator(
                         color = contentColor,
                         strokeWidth = 2.dp,
-                        modifier = Modifier.size(20.dp - 2.dp * foldOut),
+                        modifier = Modifier.size(20.dp - 2.dp * tA),
                     )
                 }
             } else {
@@ -491,14 +357,8 @@ private fun GlassNowPlaying(
                     )
                 }
             }
-            // Dropped inline: the collapsed row is sharing its width with the
-            // tab pill and the Search circle, and the title is what has to
-            // survive that, not a second transport button. It shrinks out with
-            // the fold instead of vanishing when the states swap — fading first,
-            // then taking its width with it, so the title never jumps sideways.
-            // Apple's next button does the same 44 → 0.
-            val nextWidth = 44.dp * (1f - (foldOut * 1.6f).coerceIn(0f, 1f))
-            val nextAlpha = (1f - foldOut * 3f).coerceIn(0f, 1f)
+            val nextWidth = 44.dp * (1f - tA)
+            val nextAlpha = (1f - fold).coerceIn(0f, 1f)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -506,7 +366,6 @@ private fun GlassNowPlaying(
                     .clipToBounds()
                     .graphicsLayer { alpha = nextAlpha },
             ) {
-                // Glyph centres 44dp apart, as Apple's are.
                 Spacer(Modifier.width(4.dp))
                 IconButton(
                     onClick = {
@@ -514,7 +373,6 @@ private fun GlassNowPlaying(
                         nextMotion.onTap()
                         onNext()
                     },
-                    // Invisible at zero alpha is still a hit target; don't.
                     enabled = !controlsLocked && nextAlpha > 0f,
                     modifier = Modifier.size(glyphSlot),
                 ) {
@@ -528,47 +386,14 @@ private fun GlassNowPlaying(
     }
 }
 
-/** The collapsed row's margin at either side of the screen, and its items' spacing. */
 private val INLINE_GUTTER = 28.dp
 private val INLINE_SPACING = 14.dp
-
-/**
- * The fold's window, 0 → 1 with zero velocity at each end, so nothing in the
- * row starts or stops abruptly.
- */
-private fun smoothstep(x: Float): Float {
-    val v = x.coerceIn(0f, 1f)
-    return v * v * (3f - 2f * v)
-}
-
-/**
- * Half the difference between the expanded tab row, 62dp, and the collapsed
- * one, 48 — a 28dp glyph in 10dp of padding — so the one folds onto the
- * other's centre line.
- */
 private val INLINE_LIFT = 7.dp
-
-/**
- * The accessory's type, measured off Apple's, collapsed and expanded alike:
- * 13pt over 12pt, set looser than the scale's 16 and 14 as SF Pro Text spaces
- * these sizes — the title less so than measured, tuned by eye on device: in
- * Semibold +0.4 read loose and the cut's own spacing tight.
- */
 private val ACCESSORY_TITLE_SIZE = 13.sp
-
-/**
- * W700, which in this app's family draws the Semibold cut (see SFProDisplay):
- * Apple's accessory sets its title in Semibold, and the scale's W600 — the
- * Medium cut — read thin at 13sp.
- */
 private val ACCESSORY_TITLE_WEIGHT = FontWeight.W700
 private val ACCESSORY_TITLE_TRACKING = 0.15.sp
 private val ACCESSORY_ARTIST_SIZE = 12.sp
 private val ACCESSORY_ARTIST_TRACKING = 0.35.sp
-
-/** The accessory's artwork, about Apple's 30pt at both densities, and its corner. */
 private val ACCESSORY_ART_SIZE = 30.4.dp
 private val ACCESSORY_ART_CORNER = 5.7.dp
-
-/** The expanded play glyph: its triangle about Apple's 15pt tall. */
 private val EXPANDED_GLYPH_SIZE = 29.dp

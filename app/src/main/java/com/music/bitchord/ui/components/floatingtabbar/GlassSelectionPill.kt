@@ -25,10 +25,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
@@ -479,55 +481,39 @@ private class PillSquashModel {
     }
 }
 
-/**
- * Places a pill-sized child centred on [center] at [size], inside a parent it
- * matches the size of — so the pill can move and grow past that parent's
- * edges without ever changing its measured size. Both read on layout, not
- * composition, so a frame of motion is a relayout and nothing more.
- */
-internal fun Modifier.pillPlacement(center: () -> Offset, size: () -> Size): Modifier =
+internal fun Modifier.placeRect(rect: () -> Rect): Modifier =
     layout { measurable, constraints ->
-        val s = size()
-        val w = s.width.roundToInt().coerceAtLeast(1)
-        val h = s.height.roundToInt().coerceAtLeast(1)
+        val r = rect()
+        val w = r.width.roundToInt().coerceAtLeast(0)
+        val h = r.height.roundToInt().coerceAtLeast(0)
         val placeable = measurable.measure(Constraints.fixed(w, h))
         layout(constraints.minWidth, constraints.minHeight) {
-            val c = center()
-            placeable.place((c.x - w / 2f).roundToInt(), (c.y - h / 2f).roundToInt())
+            placeable.place(r.left.roundToInt(), r.top.roundToInt())
         }
     }
 
-/** The flat pill: a fill and nothing else. */
 @Composable
 internal fun FlatSelectionPill(
     color: Color,
-    modifier: Modifier,
+    rect: () -> Rect,
+    modifier: Modifier = Modifier,
+    fade: Float = 1f,
 ) {
     val shape = remember { RoundedCornerShape(percent = 50) }
-    Box(modifier.background(color, shape))
+    val placed = modifier.placeRect(rect)
+    val faded = if (fade < 1f) placed.graphicsLayer { alpha = fade } else placed
+    Box(faded.background(color, shape))
 }
 
-/**
- * The lifted pill: a lens over the tab bar that refracts the bar's own glass
- * and its tab row, drawn above both and free to stand past the bar's edges.
- *
- * Clear while it is lifted — the selection fill fades out as the material
- * comes on and back in as it goes — with a rim and a contact shadow that are
- * the first things shed on landing, and refraction that eases out behind them.
- * At the end of that it is drawing the bar, the fill and the tabs with no lens,
- * which is exactly what [FlatSelectionPill] under the tabs draws.
- *
- * Under [AppSettings.glassPerformance] it makes the same moves with no lens. The
- * fill stays on throughout, because with nothing bending behind it, a clear pill
- * would be a rim around nothing.
- */
 @Composable
 internal fun GlassSelectionPill(
     motion: GlassPillMotion,
     fillColor: Color,
     barGlass: LayerBackdrop,
     tabRow: LayerBackdrop,
-    modifier: Modifier,
+    rect: () -> Rect,
+    modifier: Modifier = Modifier,
+    fade: Float = 1f,
 ) {
     val page = LocalAppBackdrop.current
     val shape = remember { RoundedCornerShape(percent = 50) }
@@ -538,8 +524,10 @@ internal fun GlassSelectionPill(
             else fillColor.copy(alpha = fillColor.alpha * (1f - motion.material))
         }
     }
+    val placed = modifier.placeRect(rect)
+    val faded = if (fade < 1f) placed.graphicsLayer { alpha = fade } else placed
     Box(
-        modifier.drawBackdrop(
+        modifier = faded.drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
             effects = {
@@ -549,6 +537,7 @@ internal fun GlassSelectionPill(
                         refractionAmount = LENS_AMOUNT.toPx() * motion.material,
                         chromaticAberration = true,
                         pillAware = true,
+                        zoom = 1f + (LENS_ZOOM - 1f) * motion.material,
                     )
                 }
             },
@@ -569,6 +558,7 @@ private fun rimOf(presence: Float): Float = ((presence - 0.45f) / 0.55f).coerceI
 
 private val LENS_HEIGHT = 12.dp
 private val LENS_AMOUNT = 14.dp
+private const val LENS_ZOOM = 1.12f
 
 private val PILL_SHADOW = Shadow(
     radius = 12.dp,
