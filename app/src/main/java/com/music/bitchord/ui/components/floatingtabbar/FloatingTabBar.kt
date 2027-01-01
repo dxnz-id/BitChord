@@ -252,7 +252,12 @@ fun FloatingTabBar(
 
             val expandedNavBase = Rect(0f, navTopPx, barWidth, expandedHeightPx)
             val expandedSearchBase = if (hasStandalone) {
-                Rect(barWidth - navHeightPx, navTopPx, barWidth, expandedHeightPx)
+                Rect(
+                    barWidth - tabWidthPx - insetLeftPx - insetRightPx,
+                    navTopPx,
+                    barWidth,
+                    expandedHeightPx,
+                )
             } else {
                 expandedNavBase
             }
