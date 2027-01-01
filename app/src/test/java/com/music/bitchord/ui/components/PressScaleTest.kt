@@ -5,6 +5,8 @@ import androidx.compose.ui.geometry.Rect
 import com.music.bitchord.ui.components.backdrop.highlight.Highlight
 import com.music.bitchord.ui.components.backdrop.highlight.HighlightStyle
 import com.music.bitchord.ui.components.backdrop.internal.RimBandHighlightShaderString
+import com.music.bitchord.ui.components.backdrop.internal.RoundedRectRefractionShaderString
+import com.music.bitchord.ui.components.backdrop.internal.RoundedRectRefractionWithDispersionShaderString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -63,7 +65,47 @@ class PressScaleTest {
         assertTrue(RimBandHighlightShaderString.contains("float2 centeredCoord = coord - halfSize;"))
         assertFalse(RimBandHighlightShaderString.contains("coord - float2(1.0) - halfSize"))
         assertTrue(RimBandHighlightShaderString.contains("if (lobeBlend > 0.0)"))
-        assertTrue(RimBandHighlightShaderString.contains("mix(sd2, sd1, h)"))
+        assertTrue(RimBandHighlightShaderString.contains("mergedField("))
+        assertFalse(RimBandHighlightShaderString.contains("mix(sd2, sd1, h)"))
+    }
+
+    @Test
+    fun `refraction shaders use angle aware merged lobes`() {
+        listOf(
+            RoundedRectRefractionShaderString,
+            RoundedRectRefractionWithDispersionShaderString,
+        ).forEach { shader ->
+            assertTrue(shader.contains("mergedField("))
+            assertFalse(shader.contains("unionBlend * (1.0 - unionBlend)"))
+        }
+    }
+
+    @Test
+    fun `merged lobes do not bulge where edges align`() {
+        val sd = smoothUnionSdf(
+            x = 150f,
+            y = -5f,
+            primary = Rect(0f, 0f, 200f, 48f),
+            secondary = Rect(120f, 0f, 180f, 48f),
+            primaryRadius = 24f,
+            secondaryRadius = 24f,
+            blend = 44f,
+        )
+        assertEquals(5f, sd, 0.001f)
+    }
+
+    @Test
+    fun `merged lobes fill a genuine notch with round union`() {
+        val sd = smoothUnionSdf(
+            x = 144f,
+            y = 49f,
+            primary = Rect(0f, 50f, 200f, 98f),
+            secondary = Rect(120f, 0f, 168f, 48f),
+            primaryRadius = 24f,
+            secondaryRadius = 24f,
+            blend = 44f,
+        )
+        assertEquals(44f - 43f * sqrt(2f), sd, 0.001f)
     }
 
     @Test

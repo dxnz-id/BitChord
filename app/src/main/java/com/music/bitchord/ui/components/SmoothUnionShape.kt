@@ -1,6 +1,7 @@
 package com.music.bitchord.ui.components
 
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
@@ -13,6 +14,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sign
 import kotlin.math.sqrt
 
 internal class SmoothUnionShape(val lobes: GlassLobes) : Shape {
@@ -41,7 +43,7 @@ internal class SmoothUnionShape(val lobes: GlassLobes) : Shape {
         val primaryRadius = clampRadius(primary, lobes.primaryRadius)
         val secondaryRadius = clampRadius(secondary, lobes.secondaryRadius)
         val blend = lobes.blend
-        val margin = blend * 0.25f + 2f
+        val margin = blend * 0.3f + 2f
         val left = min(primary.left, secondary.left) - margin
         val right = max(primary.right, secondary.right) + margin
         val top = min(primary.top, secondary.top) - margin
@@ -169,7 +171,7 @@ private fun roundedRectSdf(
     return outside + inside - r
 }
 
-private fun smoothUnionSdf(
+internal fun smoothUnionSdf(
     x: Float,
     y: Float,
     primary: Rect,
@@ -180,6 +182,45 @@ private fun smoothUnionSdf(
 ): Float {
     val sd1 = roundedRectSdf(x, y, primary, primaryRadius)
     val sd2 = roundedRectSdf(x, y, secondary, secondaryRadius)
-    val h = (0.5f + 0.5f * (sd2 - sd1) / blend).coerceIn(0f, 1f)
-    return sd2 + (sd1 - sd2) * h - blend * h * (1f - h)
+    val mn = min(sd1, sd2)
+    if (blend <= 0f || mn >= blend) return mn
+    val g1 = roundedRectSdfGradient(x, y, primary, primaryRadius)
+    val g2 = roundedRectSdfGradient(x, y, secondary, secondaryRadius)
+    val u1 = max(blend - sd1, 0f)
+    val u2 = max(blend - sd2, 0f)
+    val ul = max(sqrt(u1 * u1 + u2 * u2), 0.0001f)
+    val rounded = blend - ul
+    val t = smoothstep(0.4f, 0.8335f, 1f - (g1.x * g2.x + g1.y * g2.y))
+    return mn + (rounded - mn) * t
+}
+
+private fun smoothstep(edge0: Float, edge1: Float, value: Float): Float {
+    val t = ((value - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+private fun roundedRectSdfGradient(
+    x: Float,
+    y: Float,
+    rect: Rect,
+    radius: Float,
+): Offset {
+    val halfWidth = rect.width * 0.5f
+    val halfHeight = rect.height * 0.5f
+    val r = clampRadius(rect, radius)
+    val cx = x - rect.center.x
+    val cy = y - rect.center.y
+    val qx = abs(cx) - (halfWidth - r)
+    val qy = abs(cy) - (halfHeight - r)
+    if (qx >= 0f || qy >= 0f) {
+        val ox = max(qx, 0f)
+        val oy = max(qy, 0f)
+        val len = sqrt(ox * ox + oy * oy)
+        if (len <= 0.00001f) return Offset.Zero
+        val sx = if (cx > 0f) 1f else if (cx < 0f) -1f else 0f
+        val sy = if (cy > 0f) 1f else if (cy < 0f) -1f else 0f
+        return Offset(sx * ox / len, sy * oy / len)
+    }
+    val gradX = if (qx >= qy) 1f else 0f
+    return Offset(sign(cx) * gradX, sign(cy) * (1f - gradX))
 }

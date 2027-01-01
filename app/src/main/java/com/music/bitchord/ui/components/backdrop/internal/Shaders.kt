@@ -65,6 +65,30 @@ float2 gradSdRoundedRect(float2 coord, float2 halfSize, float r) {
 }"""
 
 @Language("AGSL")
+private const val MergedRectSDF = """
+float4 mergedField(float s1, float2 c1, float2 hs1, float r1, float gr1, float2 c2, float2 hs2, float r2, float mk) {
+    float s2 = sdRoundedRect(c2, hs2, r2);
+    float gh = clamp(0.5 + 0.5 * (s2 - s1) / mk, 0.0, 1.0);
+    float mn = min(s1, s2);
+    if (mn >= mk) {
+        return float4(mn, 0.0, 0.0, gh);
+    }
+    float2 ga = gradSdRoundedRect(c1, hs1, r1);
+    float2 gb = gradSdRoundedRect(c2, hs2, r2);
+    float2 gaN = gradSdRoundedRect(c1, hs1, gr1);
+    float u1 = max(mk - s1, 0.0);
+    float u2 = max(mk - s2, 0.0);
+    float ul = max(length(float2(u1, u2)), 0.0001);
+    float rounded = mk - ul;
+    float t = smoothstep(0.4, 0.8335, 1.0 - dot(ga, gb));
+    float2 gmin = mix(gb, gaN, smoothstep(-6.0, 6.0, s2 - s1));
+    float2 grnd = (u1 * gaN + u2 * gb) / ul;
+    float sd = mix(mn, rounded, t);
+    float2 g = mix(gmin, grnd, t);
+    return float4(sd, g.x, g.y, gh);
+}"""
+
+@Language("AGSL")
 internal const val RoundedRectRefractionShaderString = """
 uniform shader content;
 
@@ -84,6 +108,8 @@ uniform float m2r;
 uniform float mk;
 
 $RoundedRectSDF
+
+$MergedRectSDF
 
 float circleMap(float x) {
     return 1.0 - sqrt(1.0 - x * x);
@@ -127,19 +153,21 @@ half4 main(float2 coord) {
     }
 
     float sd = sdRoundedRect(primaryCoord, primaryHalf, primaryRadius);
-    float2 grad2 = float2(0.0);
     float2 secondaryCoord = float2(0.0);
     float unionBlend = 1.0;
-    float isUnion = 0.0;
+    float2 gradBase = grad1;
+    float gradFactor = 1.0;
     if (explicitRect > 0.5 && mk > 0.0) {
-        isUnion = 1.0;
         float2 hs2 = 0.5 * m2.zw;
         secondaryCoord = p - m2.xy - hs2;
         float r2 = min(m2r, min(hs2.x, hs2.y));
-        float sd2 = sdRoundedRect(secondaryCoord, hs2, r2);
-        unionBlend = clamp(0.5 + 0.5 * (sd2 - sd) / mk, 0.0, 1.0);
-        sd = mix(sd2, sd, unionBlend) - mk * unionBlend * (1.0 - unionBlend);
-        grad2 = gradSdRoundedRect(secondaryCoord, hs2, r2);
+        float gr1 = min(primaryRadius * 1.5, min(primaryHalf.x, primaryHalf.y));
+        float4 merged = mergedField(sd, primaryCoord, primaryHalf, primaryRadius, gr1, secondaryCoord, hs2, r2, mk);
+        sd = merged.x;
+        unionBlend = merged.w;
+        gradBase = merged.yz;
+        gradFactor = smoothstep(0.0, 0.7, length(gradBase));
+        gradBase = nrm(gradBase);
     }
     if (-sd >= refractionHeight) {
         return content.eval(zoomedCoord(coord, zoomCenter, zoom));
@@ -148,15 +176,8 @@ half4 main(float2 coord) {
 
     float d = circleMap(1.0 - -sd / refractionHeight) * refractionAmount;
     float2 radial = refractionRadial(primaryCoord, primaryHalf, primaryRadius, pillDepth);
-    if (isUnion > 0.5) {
+    if (explicitRect > 0.5 && mk > 0.0) {
         radial = mix(nrm(secondaryCoord), radial, unionBlend);
-    }
-    float2 gradBase = grad1;
-    float gradFactor = 1.0;
-    if (isUnion > 0.5) {
-        gradBase = mix(grad2, grad1, unionBlend);
-        gradFactor = smoothstep(0.0, 0.7, length(gradBase));
-        gradBase = nrm(gradBase);
     }
     float2 grad = nrm(gradBase + depthEffect * radial) * gradFactor;
 
@@ -186,6 +207,8 @@ uniform float mk;
 
 $RoundedRectSDF
 
+$MergedRectSDF
+
 float circleMap(float x) {
     return 1.0 - sqrt(1.0 - x * x);
 }
@@ -228,19 +251,21 @@ half4 main(float2 coord) {
     }
 
     float sd = sdRoundedRect(primaryCoord, primaryHalf, primaryRadius);
-    float2 grad2 = float2(0.0);
     float2 secondaryCoord = float2(0.0);
     float unionBlend = 1.0;
-    float isUnion = 0.0;
+    float2 gradBase = grad1;
+    float gradFactor = 1.0;
     if (explicitRect > 0.5 && mk > 0.0) {
-        isUnion = 1.0;
         float2 hs2 = 0.5 * m2.zw;
         secondaryCoord = p - m2.xy - hs2;
         float r2 = min(m2r, min(hs2.x, hs2.y));
-        float sd2 = sdRoundedRect(secondaryCoord, hs2, r2);
-        unionBlend = clamp(0.5 + 0.5 * (sd2 - sd) / mk, 0.0, 1.0);
-        sd = mix(sd2, sd, unionBlend) - mk * unionBlend * (1.0 - unionBlend);
-        grad2 = gradSdRoundedRect(secondaryCoord, hs2, r2);
+        float gr1 = min(primaryRadius * 1.5, min(primaryHalf.x, primaryHalf.y));
+        float4 merged = mergedField(sd, primaryCoord, primaryHalf, primaryRadius, gr1, secondaryCoord, hs2, r2, mk);
+        sd = merged.x;
+        unionBlend = merged.w;
+        gradBase = merged.yz;
+        gradFactor = smoothstep(0.0, 0.7, length(gradBase));
+        gradBase = nrm(gradBase);
     }
     if (-sd >= refractionHeight) {
         return content.eval(zoomedCoord(coord, zoomCenter, zoom));
@@ -249,15 +274,8 @@ half4 main(float2 coord) {
 
     float d = circleMap(1.0 - -sd / refractionHeight) * refractionAmount;
     float2 radial = refractionRadial(primaryCoord, primaryHalf, primaryRadius, pillDepth);
-    if (isUnion > 0.5) {
+    if (explicitRect > 0.5 && mk > 0.0) {
         radial = mix(nrm(secondaryCoord), radial, unionBlend);
-    }
-    float2 gradBase = grad1;
-    float gradFactor = 1.0;
-    if (isUnion > 0.5) {
-        gradBase = mix(grad2, grad1, unionBlend);
-        gradFactor = smoothstep(0.0, 0.7, length(gradBase));
-        gradBase = nrm(gradBase);
     }
     float2 grad = nrm(gradBase + depthEffect * radial) * gradFactor;
 
@@ -346,6 +364,8 @@ uniform float lobeBlend;
 
 $RoundedRectSDF
 
+$MergedRectSDF
+
 half4 main(float2 coord) {
     float sd;
     float2 grad;
@@ -354,18 +374,15 @@ half4 main(float2 coord) {
         float2 c1 = coord - primaryRect.xy - hs1;
         float r1 = min(primaryRadius, min(hs1.x, hs1.y));
         float sd1 = sdRoundedRect(c1, hs1, r1);
+        float gr1 = min(r1 * 1.5, min(hs1.x, hs1.y));
 
         float2 hs2 = secondaryRect.zw * 0.5;
         float2 c2 = coord - secondaryRect.xy - hs2;
         float r2 = min(secondaryRadius, min(hs2.x, hs2.y));
-        float sd2 = sdRoundedRect(c2, hs2, r2);
 
-        float h = clamp(0.5 + 0.5 * (sd2 - sd1) / lobeBlend, 0.0, 1.0);
-        sd = mix(sd2, sd1, h) - lobeBlend * h * (1.0 - h);
-
-        float2 g1 = gradSdRoundedRect(c1, hs1, min(r1 * 1.5, min(hs1.x, hs1.y)));
-        float2 g2 = gradSdRoundedRect(c2, hs2, min(r2 * 1.5, min(hs2.x, hs2.y)));
-        float2 gm = mix(g2, g1, h);
+        float4 merged = mergedField(sd1, c1, hs1, r1, gr1, c2, hs2, r2, lobeBlend);
+        sd = merged.x;
+        float2 gm = merged.yz;
         grad = nrm(gm) * smoothstep(0.0, 0.7, length(gm));
     } else {
         float2 halfSize = size * 0.5;
