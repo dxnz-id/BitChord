@@ -3172,7 +3172,7 @@ private fun BitChordApp(
                                 (initial.isSettingsPage(settingsOnStack) ||
                                     target.isSettingsPage(settingsOnStack))
                             if (settingsTransition) {
-                                val spec = tween<IntOffset>(350, easing = FastOutSlowInEasing)
+                                val spec = tween<IntOffset>(380, easing = SettingsSlideEasing)
                                 val forward = isForwardPageTransition(initial, target)
                                 val targetZIndex = if (forward) {
                                     1000f
@@ -6529,6 +6529,7 @@ private val explainedDownloadExclusions = java.util.Collections.synchronizedSet(
 
 /** UIKit's sheet curve: leaves at once, settles long — a sheet let go of, not pushed. */
 private val OnboardingDismissEasing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
+private val SettingsSlideEasing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
 
 private fun tween(durationMillis: Int) =
     androidx.compose.animation.core.tween<Float>(durationMillis)
