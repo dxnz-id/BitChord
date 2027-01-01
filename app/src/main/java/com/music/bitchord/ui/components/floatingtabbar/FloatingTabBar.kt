@@ -20,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -82,6 +83,7 @@ import com.music.bitchord.ui.components.SmoothUnionShape
 import com.music.bitchord.ui.components.backdrop.backdrops.layerBackdrop
 import com.music.bitchord.ui.components.backdrop.backdrops.rememberLayerBackdrop
 import com.music.bitchord.ui.components.isGlassSupported
+import com.music.bitchord.ui.components.rememberPressScale
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
 import kotlinx.coroutines.launch
@@ -211,6 +213,7 @@ fun FloatingTabBar(
     val currentFold = rememberUpdatedState(fold)
     val currentPillTabs = rememberUpdatedState(pillTabs)
     val currentSelectedPillIndex = rememberUpdatedState(selectedPillIndex)
+    val currentNormalTabCount = rememberUpdatedState(scope.tabs.size)
     val currentIsRtl = rememberUpdatedState(isRtl)
     val currentExpand = rememberUpdatedState { scrollConnection.expand() }
 
@@ -561,6 +564,8 @@ fun FloatingTabBar(
                         fixedRow.bottom,
                     )
                     val searchInteraction = remember { MutableInteractionSource() }
+                    val searchPressed by searchInteraction.collectIsPressedAsState()
+                    val searchPressScale = rememberPressScale(searchPressed)
                     Box(
                         modifier = Modifier
                             .matchParentSize()
@@ -588,7 +593,7 @@ fun FloatingTabBar(
                                     .size(28.dp)
                                     .graphicsLayer {
                                         val scale = searchScaleAnim?.value ?: 1f
-                                        val s = scale + ((26f / 28f) - scale) * foldedCurve
+                                        val s = (scale + ((26f / 28f) - scale) * foldedCurve) * searchPressScale
                                         scaleX = s
                                         scaleY = s
                                         alpha = searchAlpha
@@ -702,14 +707,18 @@ fun FloatingTabBar(
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
                                     if (currentFold.value > 0.5f) {
-                                        currentExpand.value()
                                         down.consume()
+                                        var released = false
                                         while (true) {
                                             val event = awaitPointerEvent()
                                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                             change.consume()
-                                            if (!change.pressed) break
+                                            if (!change.pressed) {
+                                                released = true
+                                                break
+                                            }
                                         }
+                                        if (released) currentExpand.value()
                                         return@awaitEachGesture
                                     }
                                     val step = currentStepPx.value
@@ -717,6 +726,14 @@ fun FloatingTabBar(
                                     if (tabsAtStart.isEmpty() || step <= 0f) return@awaitEachGesture
                                     val startSelected = currentSelectedPillIndex.value
                                         .coerceIn(0, tabsAtStart.lastIndex)
+                                    val rootX = currentNavLeft.value + down.position.x
+                                    val xBase = if (currentIsRtl.value) currentBarWidth.value - rootX else rootX
+                                    val pressedIndex = floor((xBase - currentInsetStart.value) / step)
+                                        .toInt()
+                                        .coerceIn(0, tabsAtStart.lastIndex)
+                                    if (pressedIndex == startSelected && startSelected < currentNormalTabCount.value) {
+                                        pill.hold(true)
+                                    }
                                     val pointerId = down.id
                                     val direction = if (currentIsRtl.value) -1f else 1f
                                     var dragStarted = false
@@ -791,6 +808,7 @@ fun FloatingTabBar(
                                             }
                                         }
                                     } finally {
+                                        pill.hold(false)
                                         if (dragStarted && active) pill.release(startSelected)
                                     }
                                 }

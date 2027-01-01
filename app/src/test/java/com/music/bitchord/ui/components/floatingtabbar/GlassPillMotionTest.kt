@@ -83,6 +83,29 @@ class GlassPillMotionTest {
     }
 
     @Test
+    fun `hold lifts the pill and release settles it flat`() = runBlocking(TestFrameClock()) {
+        val motion = GlassPillMotion(this, 0)
+        motion.stepDp = 80f
+
+        motion.hold(true)
+        assertFalse(motion.isFlat)
+        repeat(20) { yield() }
+        assertTrue(motion.liftX > 0.5f)
+
+        motion.hold(false)
+        settle(motion)
+        assertEquals(0f, motion.liftX, 0.001f)
+    }
+
+    @Test
+    fun `hold with reduce motion stays flat`() = runBlocking(TestFrameClock()) {
+        val motion = GlassPillMotion(this, 0)
+        motion.reduceMotion = true
+        motion.hold(true)
+        assertTrue(motion.isFlat)
+    }
+
+    @Test
     fun `snapTo places pill at rest`() {
         runBlocking(TestFrameClock()) {
             val motion = GlassPillMotion(this, 0)

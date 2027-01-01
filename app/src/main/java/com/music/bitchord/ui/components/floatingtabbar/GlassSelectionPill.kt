@@ -135,6 +135,7 @@ internal class GlassPillMotion(
     private var travelActive = false
 
     private var lifted = false
+    private var held = false
     private var liftXPos = 0.0
     private var liftXVel = 0.0
     private var liftYPos = 0.0
@@ -170,6 +171,16 @@ internal class GlassPillMotion(
         travelSign = signOfTravel(travelTarget - travelFrom)
         isFlat = false
         start()
+    }
+
+    /** A finger is resting on the selected tab: the pill lifts and stays up until released. */
+    fun hold(on: Boolean) {
+        held = on
+        if (on && !reduceMotion) {
+            lifted = true
+            isFlat = false
+            start()
+        }
     }
 
     /** Place the pill on [target] at rest, with no travel and no lift. */
@@ -278,7 +289,7 @@ internal class GlassPillMotion(
         }
 
         // 3) The lift, held for the journey and released on landing.
-        if (!dragging && (travelSettled || travelProgress() >= HANDOVER_START)) {
+        if (!dragging && !held && (travelSettled || travelProgress() >= HANDOVER_START)) {
             lifted = false
         }
         val liftTarget = if (lifted) 1.0 else 0.0
