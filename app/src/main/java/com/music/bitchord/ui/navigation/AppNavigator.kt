@@ -137,6 +137,12 @@ class AppNavigator(
         return true
     }
 
+    fun peekEntryAfterPop(depth: Int = detailDepth()): RouteEntry? {
+        val top = stack.lastOrNull() ?: return null
+        if (depth > top.detailDepth) return null
+        return stack.getOrNull(stack.lastIndex - 1)?.takeIf { depth <= it.detailDepth }
+    }
+
     /** Back to the bare tab: every route and every release page closed. */
     fun clear() {
         stack.clear()
@@ -188,6 +194,19 @@ internal fun AppDestination.isSettingsPage(settingsOnStack: Boolean): Boolean {
         route == AppRoute.Settings ||
         route is AppRoute.SettingsSection ||
         route is AppRoute.SettingsChoice
+}
+
+internal fun isSettingsPageTransition(
+    initial: AppDestination,
+    target: AppDestination,
+    settingsOnStack: Boolean,
+): Boolean {
+    val initialEntry = (initial as? AppDestination.Route)?.entry
+    val targetEntry = (target as? AppDestination.Route)?.entry
+    val pagePair = (initial is AppDestination.Tab || initialEntry != null) &&
+        (target is AppDestination.Tab || targetEntry != null)
+    return pagePair &&
+        (initial.isSettingsPage(settingsOnStack) || target.isSettingsPage(settingsOnStack))
 }
 
 internal fun isForwardPageTransition(initial: AppDestination, target: AppDestination): Boolean {

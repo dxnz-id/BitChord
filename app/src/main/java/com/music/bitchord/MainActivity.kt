@@ -11,7 +11,9 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
 import android.widget.Toast
+import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -25,6 +27,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.SeekableTransitionState
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
@@ -164,6 +168,7 @@ import com.music.bitchord.data.model.withoutVideos
 import com.music.bitchord.data.model.UserPlaylist
 import com.music.bitchord.data.model.EntityType
 import com.music.bitchord.data.model.SearchHistoryEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
@@ -184,7 +189,7 @@ import com.music.bitchord.ui.components.VolumeHud
 import com.music.bitchord.ui.navigation.AppDestination
 import com.music.bitchord.ui.navigation.AppRoute
 import com.music.bitchord.ui.navigation.isForwardPageTransition
-import com.music.bitchord.ui.navigation.isSettingsPage
+import com.music.bitchord.ui.navigation.isSettingsPageTransition
 import com.music.bitchord.ui.screens.EqualizerPresetPage
 import com.music.bitchord.ui.screens.SettingsChoicePage
 import com.music.bitchord.ui.components.SpotifyImportAlert
@@ -910,6 +915,11 @@ private fun BitChordApp(
     val topDetail = detailStack.lastOrNull()
     /** The release page on screen, or null when a route or a tab is. */
     val detail = topDetail?.takeIf { visibleEntry == null }
+    val pageDestination = when {
+        visibleEntry != null -> AppDestination.Route(visibleEntry)
+        detail != null -> AppDestination.Release(detail.browseId)
+        else -> AppDestination.Tab(selectedTab)
+    }
     // The reorder list lives on its playlist's page; leaving that page by any
     // route — Back, a tab, another page over it — puts the list away with it.
     LaunchedEffect(detail?.browseId) {
@@ -3088,6 +3098,25 @@ private fun BitChordApp(
     val goBack: () -> Unit = {
         if (!navigator.pop() && !viewModel.closeMoodGenre()) selectedTab = TAB_HOME
     }
+    val settingsOnStack = navigator.entries.any { it.route == AppRoute.Settings }
+    val previousEntry = navigator.peekEntryAfterPop(detailStack.size)
+        ?.takeIf { it.route !is AppRoute.ArtistShelf }
+    val backDestination = when {
+        previousEntry != null -> AppDestination.Route(previousEntry)
+        topDetail != null -> AppDestination.Release(topDetail.browseId)
+        else -> AppDestination.Tab(selectedTab)
+    }
+    val predictiveSettingsBack = canGoBack &&
+        isSettingsPageTransition(pageDestination, backDestination, settingsOnStack)
+    val pageTransitionState = remember { SeekableTransitionState(pageDestination) }
+    val pageTransition = rememberTransition(pageTransitionState, label = "content")
+    LaunchedEffect(pageDestination) {
+        if (pageTransitionState.currentState != pageDestination ||
+            pageTransitionState.targetState != pageDestination
+        ) {
+            pageTransitionState.animateTo(pageDestination)
+        }
+    }
 
     Box(
         Modifier
@@ -3113,7 +3142,33 @@ private fun BitChordApp(
         // drawn over a page, then the alerts drawn over everything. Each sheet
         // and dialog further down registers its own handler as it opens, and
         // so outranks all of these while it is up.
-        BackHandler(enabled = canGoBack, onBack = goBack)
+        PredictiveBackHandler(enabled = predictiveSettingsBack) { progress ->
+            var seeking = false
+            try {
+                progress.collect { event ->
+                    if (event.swipeEdge == BackEventCompat.EDGE_LEFT) {
+                        if (!seeking &&
+                            (pageTransitionState.currentState != pageDestination ||
+                                pageTransitionState.targetState != pageDestination)
+                        ) {
+                            pageTransitionState.snapTo(pageDestination)
+                        }
+                        seeking = true
+                        pageTransitionState.seekTo(
+                            fraction = settingsSeekFraction(event.progress),
+                            targetState = backDestination,
+                        )
+                    }
+                }
+                goBack()
+            } catch (cancelled: CancellationException) {
+                if (seeking) {
+                    scope.launch { pageTransitionState.animateTo(pageDestination) }
+                }
+                throw cancelled
+            }
+        }
+        BackHandler(enabled = canGoBack && !predictiveSettingsBack, onBack = goBack)
         // Replay's stories and its share sheet are drawn over everything, and
         // unwind in the order they were opened. Only while there is a summary
         // to draw them from — otherwise back would spend a step closing
@@ -3150,28 +3205,16 @@ private fun BitChordApp(
                     .snapshotBackdropSource(pageBackdrop, floor = MaterialTheme.colorScheme.background),
             ) {
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    AnimatedContent(
-                        // Whatever is on top of the back stack — see [AppNavigator].
-                        targetState = when {
-                            visibleEntry != null -> AppDestination.Route(visibleEntry)
-                            detail != null -> AppDestination.Release(detail.browseId)
-                            else -> AppDestination.Tab(selectedTab)
-                        },
+                    pageTransition.AnimatedContent(
                         // A route's entry is copied when the release pages under it
                         // change, which is not a different page.
                         contentKey = { it.key },
                         transitionSpec = {
                             val initial = initialState
                             val target = targetState
-                            val initialEntry = (initial as? AppDestination.Route)?.entry
                             val targetEntry = (target as? AppDestination.Route)?.entry
-                            val pagePair = (initial is AppDestination.Tab || initialEntry != null) &&
-                                (target is AppDestination.Tab || targetEntry != null)
                             val settingsOnStack = navigator.entries.any { it.route == AppRoute.Settings }
-                            val settingsTransition = pagePair &&
-                                (initial.isSettingsPage(settingsOnStack) ||
-                                    target.isSettingsPage(settingsOnStack))
-                            if (settingsTransition) {
+                            if (isSettingsPageTransition(initial, target, settingsOnStack)) {
                                 val spec = tween<IntOffset>(380, easing = SettingsSlideEasing)
                                 val forward = isForwardPageTransition(initial, target)
                                 val targetZIndex = if (forward) {
@@ -3224,7 +3267,6 @@ private fun BitChordApp(
                                     Modifier
                                 },
                             ),
-                        label = "content",
                     ) { destination ->
                         // Every branch below reads `destination` rather than the
                         // stack that produced it. The two are the same thing only
@@ -6529,7 +6571,6 @@ private val explainedDownloadExclusions = java.util.Collections.synchronizedSet(
 
 /** UIKit's sheet curve: leaves at once, settles long — a sheet let go of, not pushed. */
 private val OnboardingDismissEasing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
-private val SettingsSlideEasing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
 
 private fun tween(durationMillis: Int) =
     androidx.compose.animation.core.tween<Float>(durationMillis)

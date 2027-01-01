@@ -6,6 +6,7 @@ import com.music.bitchord.ui.navigation.AppNavigator
 import com.music.bitchord.ui.navigation.AppRoute
 import com.music.bitchord.ui.navigation.isForwardPageTransition
 import com.music.bitchord.ui.navigation.isSettingsPage
+import com.music.bitchord.ui.navigation.isSettingsPageTransition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -148,5 +149,41 @@ class AppNavigatorTest {
         releases += "playlist"
         assertTrue(navigator.pop())
         assertTrue(navigator.visibleRoute() is AppRoute.LibraryShowAll)
+    }
+
+    @Test
+    fun settingsSlideOnlyWhenEitherPageIsSettings() {
+        val tab = AppDestination.Tab(0)
+        navigator.push(AppRoute.Settings)
+        val settings = AppDestination.Route(navigator.visibleEntry()!!)
+        navigator.push(AppRoute.AccountScrobbling)
+        val account = AppDestination.Route(navigator.visibleEntry()!!)
+        val spotify = AppDestination.Route(navigator.visibleEntry()!!.copy(route = AppRoute.Spotify))
+        val release = AppDestination.Release("album")
+
+        assertTrue(isSettingsPageTransition(tab, settings, settingsOnStack = false))
+        assertTrue(isSettingsPageTransition(settings, account, settingsOnStack = true))
+        assertTrue(isSettingsPageTransition(account, settings, settingsOnStack = true))
+        assertTrue(isSettingsPageTransition(settings, tab, settingsOnStack = true))
+        assertFalse(isSettingsPageTransition(release, settings, settingsOnStack = true))
+        assertFalse(isSettingsPageTransition(tab, spotify, settingsOnStack = false))
+    }
+
+    @Test
+    fun peekEntryAfterPopFindsPreviousVisibleRoute() {
+        navigator.push(AppRoute.Settings)
+        val settings = navigator.visibleEntry()!!
+        navigator.push(AppRoute.SettingsSection(com.music.bitchord.ui.screens.SettingsCategory.APPEARANCE))
+        assertEquals(settings, navigator.peekEntryAfterPop())
+        assertTrue(navigator.pop())
+        assertNull(navigator.peekEntryAfterPop())
+    }
+
+    @Test
+    fun peekEntryAfterPopReturnsNullWhenRouteIsHiddenByDetail() {
+        navigator.push(AppRoute.History)
+        releases += "album"
+        navigator.push(AppRoute.Settings)
+        assertNull(navigator.peekEntryAfterPop())
     }
 }
