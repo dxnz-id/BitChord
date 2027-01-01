@@ -15,7 +15,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-internal class SmoothUnionShape(private val lobes: GlassLobes) : Shape {
+internal class SmoothUnionShape(val lobes: GlassLobes) : Shape {
     private var cachedPath: Path? = null
 
     override fun createOutline(

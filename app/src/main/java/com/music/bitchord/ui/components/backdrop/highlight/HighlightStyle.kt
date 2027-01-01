@@ -19,12 +19,15 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.util.fastCoerceAtMost
+import com.music.bitchord.ui.components.SmoothUnionShape
 import com.music.bitchord.ui.components.backdrop.RuntimeShader
 import com.music.bitchord.ui.components.backdrop.RuntimeShaderCache
 import com.music.bitchord.ui.components.backdrop.internal.AmbientHighlightShaderString
 import com.music.bitchord.ui.components.backdrop.internal.DefaultHighlightShaderString
+import com.music.bitchord.ui.components.backdrop.internal.RimBandHighlightShaderString
 import com.music.bitchord.ui.components.backdrop.isRuntimeShaderSupported
 import kotlin.math.PI
+import kotlin.math.ceil
 
 @Immutable
 interface HighlightStyle {
@@ -72,6 +75,66 @@ interface HighlightStyle {
                     setColorUniform("color", color.copy(alpha = 1f))
                     setFloatUniform("angle", angle * (PI / 180f).toFloat())
                     setFloatUniform("falloff", falloff)
+                }
+            } else {
+                null
+            }
+        }
+    }
+
+    @Immutable
+    data class RimBand(
+        @param:FloatRange(from = 0.0) val amount: Float = 1f,
+        override val blendMode: BlendMode = BlendMode.Plus,
+        val angle: Float = 45f,
+        @param:FloatRange(from = 0.0) val falloff: Float = 1f
+    ) : HighlightStyle {
+
+        override val color: Color
+            get() = Color.White
+
+        override fun DrawScope.createShader(
+            shape: Shape,
+            runtimeShaderCache: RuntimeShaderCache
+        ): RuntimeShader? {
+            return if (isRuntimeShaderSupported()) {
+                val lobes = (shape as? SmoothUnionShape)?.lobes
+                runtimeShaderCache.obtainRuntimeShader(
+                    "RimBand",
+                    RimBandHighlightShaderString
+                ).apply {
+                    setFloatUniform("size", size.width, size.height)
+                    setFloatUniform("cornerRadii", getCornerRadii(shape))
+                    setFloatUniform("amount", amount)
+                    setFloatUniform("hlInner", ceil(0.5f * density))
+                    setFloatUniform("soft", 0.3f * density)
+                    setFloatUniform("angle", angle * (PI / 180f).toFloat())
+                    setFloatUniform("falloff", falloff)
+                    if (lobes != null && lobes.blend > 0f) {
+                        setFloatUniform(
+                            "primaryRect",
+                            lobes.primary.left,
+                            lobes.primary.top,
+                            lobes.primary.width,
+                            lobes.primary.height,
+                        )
+                        setFloatUniform("primaryRadius", lobes.primaryRadius)
+                        setFloatUniform(
+                            "secondaryRect",
+                            lobes.secondary.left,
+                            lobes.secondary.top,
+                            lobes.secondary.width,
+                            lobes.secondary.height,
+                        )
+                        setFloatUniform("secondaryRadius", lobes.secondaryRadius)
+                        setFloatUniform("lobeBlend", lobes.blend)
+                    } else {
+                        setFloatUniform("primaryRect", 0f, 0f, 0f, 0f)
+                        setFloatUniform("primaryRadius", 0f)
+                        setFloatUniform("secondaryRect", 0f, 0f, 0f, 0f)
+                        setFloatUniform("secondaryRadius", 0f)
+                        setFloatUniform("lobeBlend", 0f)
+                    }
                 }
             } else {
                 null

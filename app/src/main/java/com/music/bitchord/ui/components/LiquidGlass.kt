@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -37,8 +38,12 @@ import com.music.bitchord.ui.components.backdrop.effects.colorControls
 import com.music.bitchord.ui.components.backdrop.effects.lens
 import com.music.bitchord.ui.components.backdrop.highlight.Highlight
 import com.music.bitchord.ui.components.backdrop.highlight.HighlightElement
+import com.music.bitchord.ui.components.backdrop.highlight.HighlightStyle
 import com.music.bitchord.ui.components.backdrop.internal.ShapeProvider
+import com.music.bitchord.ui.components.backdrop.isRuntimeShaderSupported
 import com.music.bitchord.ui.components.backdrop.shadow.Shadow
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 
 /** Whether the liquid glass nav bar is turned on — see [AppSettings.liquidGlass]. */
@@ -164,7 +169,7 @@ fun Modifier.lightweightLiquidGlass(
             if (useGlass) {
                 HighlightElement(
                     shapeProvider = shapeProvider,
-                    highlight = { Highlight.Default },
+                    highlight = { glassHighlight(1f) },
                 )
             } else {
                 Modifier
@@ -189,7 +194,7 @@ fun Modifier.liquidGlassRim(shape: CornerBasedShape): Modifier {
     return then(
         HighlightElement(
             shapeProvider = shapeProvider,
-            highlight = { Highlight.Default },
+            highlight = { glassHighlight(1f) },
         ),
     )
 }
@@ -225,20 +230,50 @@ internal fun GlassLobes.scaled(scale: Float): GlassLobes = GlassLobes(
 fun Modifier.liquidGlass(
     shape: CornerBasedShape,
     surfaceTint: Color? = null,
-): Modifier = liquidGlassImpl(shape = shape, lobes = null, surfaceTint = surfaceTint)
+    highlightAlpha: Float = 1f,
+): Modifier = liquidGlassImpl(
+    shape = shape,
+    lobes = null,
+    surfaceTint = surfaceTint,
+    highlightAlpha = { highlightAlpha },
+)
 
 @Composable
 fun Modifier.liquidGlass(
     shape: Shape,
     lobes: GlassLobes?,
     surfaceTint: Color? = null,
-): Modifier = liquidGlassImpl(shape = shape, lobes = lobes, surfaceTint = surfaceTint)
+    highlightAlpha: Float = 1f,
+): Modifier = liquidGlassImpl(
+    shape = shape,
+    lobes = lobes,
+    surfaceTint = surfaceTint,
+    highlightAlpha = { highlightAlpha },
+)
+
+@Composable
+internal fun Modifier.liquidGlassSurface(
+    backdrop: Backdrop,
+    shape: Shape,
+    surfaceTint: Color,
+    highlightAlpha: () -> Float = { 1f },
+): Modifier = liquidGlassImpl(
+    shape = shape,
+    lobes = null,
+    surfaceTint = surfaceTint,
+    highlightAlpha = highlightAlpha,
+    backdropOverride = backdrop,
+    castsShadow = false,
+)
 
 @Composable
 private fun Modifier.liquidGlassImpl(
     shape: Shape,
     lobes: GlassLobes?,
     surfaceTint: Color?,
+    highlightAlpha: () -> Float,
+    backdropOverride: Backdrop? = null,
+    castsShadow: Boolean = true,
 ): Modifier {
     if (!isGlassSupported()) return this
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
@@ -247,7 +282,7 @@ private fun Modifier.liquidGlassImpl(
             .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
     }
     val glassPerformance by AppSettings.glassPerformance.collectAsStateWithLifecycle()
-    val backdrop = LocalAppBackdrop.current
+    val backdrop = backdropOverride ?: LocalAppBackdrop.current
     val exportedBackdrop = LocalGlassExport.current
     val density = LocalDensity.current
     val resolutionScale = if (glassPerformance) FROST_RESOLUTION_SCALE else GLASS_RESOLUTION_SCALE
@@ -261,30 +296,55 @@ private fun Modifier.liquidGlassImpl(
         Color(0xFF121212)
     }
     val surfaceTintColor = surfaceTint ?: themeTint.copy(alpha = SURFACE_OPACITY)
+    val surfaceCoordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
 
-    return drawBackdrop(
-        backdrop = backdrop,
-        shape = { shape },
-        effects = {
-            colorControls(saturation = 1f + 0.5f * VIBRANCY)
-            blur(blurPx)
-            if (!glassPerformance && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                lens(
-                    refractionHeight = lensHeightPx,
-                    refractionAmount = lensAmountPx,
-                    depthEffect = true,
-                    chromaticAberration = true,
-                    pillAware = true,
-                    lobes = lobes?.scaled(resolutionScale),
-                )
-            }
-        },
-        highlight = { Highlight.Default },
-        shadow = { Shadow.Default },
-        onDrawSurface = {
-            drawRect(color = surfaceTintColor, size = size)
-        },
-        exportedBackdrop = exportedBackdrop,
-        backdropScale = resolutionScale,
+    return Modifier
+        .onGloballyPositioned { surfaceCoordinates.value = it }
+        .drawBackdrop(
+            backdrop = backdrop,
+            shape = { shape },
+            effects = {
+                colorControls(saturation = 1f + 0.5f * VIBRANCY)
+                blur(blurPx)
+                if (!glassPerformance && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    lens(
+                        refractionHeight = lensHeightPx,
+                        refractionAmount = lensAmountPx,
+                        depthEffect = true,
+                        chromaticAberration = true,
+                        pillAware = true,
+                        lobes = lobes?.scaled(resolutionScale),
+                    )
+                }
+            },
+            highlight = { glassHighlight(highlightAlpha()) },
+            shadow = if (castsShadow) ({ Shadow.Default }) else null,
+            onDrawSurface = {
+                drawRect(color = surfaceTintColor, size = size)
+                drawTouchGlow(surfaceCoordinates.value)
+            },
+            exportedBackdrop = exportedBackdrop,
+            backdropScale = resolutionScale,
+        )
+}
+
+internal fun glassHighlight(
+    hl: Float,
+    runtimeShader: Boolean = isRuntimeShaderSupported(),
+): Highlight {
+    if (runtimeShader) {
+        return Highlight(
+            width = 1.1.dp,
+            blurRadius = 0.dp,
+            style = HighlightStyle.RimBand(amount = hl),
+        )
+    }
+    if (hl <= 1f) {
+        return if (hl >= 1f) Highlight.Default else Highlight.Default.copy(alpha = hl.coerceAtLeast(0f))
+    }
+    return Highlight.Default.copy(
+        style = HighlightStyle.Default(
+            color = Color.White.copy(alpha = (0.5f * hl).coerceAtMost(1f)),
+        ),
     )
 }

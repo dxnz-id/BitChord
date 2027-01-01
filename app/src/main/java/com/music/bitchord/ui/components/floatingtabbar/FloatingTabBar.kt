@@ -20,7 +20,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -82,8 +81,10 @@ import com.music.bitchord.ui.components.LocalGlassExport
 import com.music.bitchord.ui.components.SmoothUnionShape
 import com.music.bitchord.ui.components.backdrop.backdrops.layerBackdrop
 import com.music.bitchord.ui.components.backdrop.backdrops.rememberLayerBackdrop
+import com.music.bitchord.ui.components.glassPress
 import com.music.bitchord.ui.components.isGlassSupported
-import com.music.bitchord.ui.components.rememberPressScale
+import com.music.bitchord.ui.components.rememberGlassPressState
+import com.music.bitchord.ui.components.rememberGlassPressVisual
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
 import kotlinx.coroutines.launch
@@ -92,7 +93,7 @@ import kotlin.math.floor
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-private val DefaultTabBarContentModifier: @Composable (Shape, GlassLobes?) -> Modifier = { _, _ -> Modifier }
+private val DefaultTabBarContentModifier: @Composable (Shape, GlassLobes?, Float) -> Modifier = { _, _, _ -> Modifier }
 
 internal val LocalFoldFraction = compositionLocalOf { 0f }
 
@@ -146,7 +147,7 @@ fun FloatingTabBar(
     selectedTabKey: Any?,
     scrollConnection: FloatingTabBarScrollConnection,
     modifier: Modifier = Modifier,
-    tabBarContentModifier: @Composable (Shape, GlassLobes?) -> Modifier = DefaultTabBarContentModifier,
+    tabBarContentModifier: @Composable (Shape, GlassLobes?, Float) -> Modifier = DefaultTabBarContentModifier,
     accessory: (@Composable (Modifier) -> Unit)? = null,
     colors: FloatingTabBarColors = FloatingTabBarDefaults.colors(),
     shapes: FloatingTabBarShapes = FloatingTabBarDefaults.shapes(),
@@ -182,6 +183,9 @@ fun FloatingTabBar(
     val coroutineScope = rememberCoroutineScope()
     val pill = remember { GlassPillMotion(coroutineScope, selectedPillIndex.coerceAtLeast(0)) }
     pill.reduceMotion = reduceAnimation
+    val searchPress = rememberGlassPressState()
+    val searchVisual = rememberGlassPressVisual(searchPress)
+    val navPress = rememberGlassPressState()
 
     var lastSelectedPillIndex by remember { mutableIntStateOf(selectedPillIndex) }
     LaunchedEffect(selectedPillIndex) {
@@ -358,12 +362,20 @@ fun FloatingTabBar(
             val mergeHalfPx = with(density) { 44.dp.toPx() }
             val mergeBlendPx = mergeHalfPx * (fold / 0.1f).coerceIn(0f, 1f)
             val mergeSearch = hasStandalone && fold > 0.002f && searchRect.width > 1f
+            val searchGlassWidth = searchRect.width * searchVisual.scale
+            val searchGlassHeight = searchRect.height * searchVisual.scale
+            val searchGlassRect = Rect(
+                searchRect.center.x - searchGlassWidth / 2f + searchVisual.pull.x,
+                searchRect.center.y - searchGlassHeight / 2f + searchVisual.pull.y,
+                searchRect.center.x + searchGlassWidth / 2f + searchVisual.pull.x,
+                searchRect.center.y + searchGlassHeight / 2f + searchVisual.pull.y,
+            )
             val glassBase = if (mergeSearch) {
                 Rect(
-                    minOf(navRect.left, searchRect.left),
-                    minOf(navRect.top, searchRect.top),
-                    maxOf(navRect.right, searchRect.right),
-                    maxOf(navRect.bottom, searchRect.bottom),
+                    minOf(navRect.left, searchGlassRect.left),
+                    minOf(navRect.top, searchGlassRect.top),
+                    maxOf(navRect.right, searchGlassRect.right),
+                    maxOf(navRect.bottom, searchGlassRect.bottom),
                 )
             } else {
                 navRect
@@ -377,7 +389,7 @@ fun FloatingTabBar(
             )
             val primaryLocal = shiftRect(navRect, -glassBox.left, -glassBox.top)
             val secondaryLocal = if (mergeSearch) {
-                shiftRect(searchRect, -glassBox.left, -glassBox.top)
+                shiftRect(searchGlassRect, -glassBox.left, -glassBox.top)
             } else {
                 primaryLocal
             }
@@ -448,7 +460,13 @@ fun FloatingTabBar(
                             .shadow(shape = glassShape, elevation = glassElevation)
                             .background(color = colors.backgroundColor, shape = glassShape)
                             .clip(glassShape)
-                            .then(tabBarContentModifier(glassShape, glassLobes))
+                            .then(
+                                tabBarContentModifier(
+                                    glassShape,
+                                    glassLobes,
+                                    if (mergeSearch) 1f + searchVisual.highlight else 1f,
+                                ),
+                            )
                     )
                 }
 
@@ -564,13 +582,12 @@ fun FloatingTabBar(
                         fixedRow.bottom,
                     )
                     val searchInteraction = remember { MutableInteractionSource() }
-                    val searchPressed by searchInteraction.collectIsPressedAsState()
-                    val searchPressScale = rememberPressScale(searchPressed)
                     Box(
                         modifier = Modifier
                             .matchParentSize()
                             .placeRect { rootRect(searchRect) }
                             .clip(pillShape)
+                            .glassPress(searchPress, enabled = fold > 0.5f)
                             .clickable(
                                 enabled = fold > 0.5f,
                                 interactionSource = searchInteraction,
@@ -593,9 +610,11 @@ fun FloatingTabBar(
                                     .size(28.dp)
                                     .graphicsLayer {
                                         val scale = searchScaleAnim?.value ?: 1f
-                                        val s = (scale + ((26f / 28f) - scale) * foldedCurve) * searchPressScale
+                                        val s = (scale + ((26f / 28f) - scale) * foldedCurve) * searchVisual.scale
                                         scaleX = s
                                         scaleY = s
+                                        translationX = searchVisual.pull.x
+                                        translationY = searchVisual.pull.y
                                         alpha = searchAlpha
                                     },
                                 contentAlignment = Alignment.Center,
@@ -703,6 +722,7 @@ fun FloatingTabBar(
                     Box(
                         modifier = Modifier
                             .matchParentSize()
+                            .glassPress(navPress)
                             .pointerInput(Unit) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)

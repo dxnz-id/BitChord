@@ -172,6 +172,7 @@ fun Modifier.iosMenuPanel(
     rimOverride: Color? = null,
     /** False where the caller casts [iosMenuShadow] itself, apart from the panel. */
     castsShadow: Boolean = true,
+    highlightAlpha: () -> Float = { 1f },
 ): Modifier {
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     val plain by AppSettings.disableBlendEffects.collectAsStateWithLifecycle()
@@ -190,7 +191,12 @@ fun Modifier.iosMenuPanel(
         val style = remember(colors, fill) { menuFrost(colors.fill, alpha = fill.alpha) }
         shadowed.clip(IosMenuShape).optimizedHazeEffect(state = hazeState, style = style)
     } else if (backdropFrost) {
-        shadowed.menuBackdropFrost(backdrop, IosMenuShape, fill)
+        shadowed.liquidGlassSurface(
+            backdrop = backdrop,
+            shape = IosMenuShape,
+            surfaceTint = fill,
+            highlightAlpha = highlightAlpha,
+        )
     } else {
         shadowed.clip(IosMenuShape).background(fill)
     }
@@ -497,6 +503,9 @@ fun <T : Any> IosMenuPopover(
     val scrim = Color.Black.copy(alpha = if (dark) 0.30f else 0.14f)
     val insets = WindowInsets.safeDrawing
     var overlayOffset by remember { mutableStateOf(Offset.Zero) }
+    val menuHighlight: () -> Float = {
+        if (open) 1f + (1f - progress.value).coerceIn(0f, 1f) else 1f
+    }
 
     Layout(
         modifier = Modifier
@@ -537,6 +546,7 @@ fun <T : Any> IosMenuPopover(
                         backdrop = backdrop,
                         hazeState = hazeState,
                         castsShadow = false,
+                        highlightAlpha = menuHighlight,
                     ),
                 propagateMinConstraints = true,
             ) {

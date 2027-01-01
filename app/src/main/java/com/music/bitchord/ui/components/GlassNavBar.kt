@@ -7,14 +7,10 @@
  */
 package com.music.bitchord.ui.components
 
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -37,9 +33,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,11 +96,11 @@ fun GlassNavBar(
     val currentOnTabSelected by rememberUpdatedState(onTabSelected)
     val standaloneIndex = tabs.lastIndex
 
-    val glassSurface: @Composable (Shape, GlassLobes?) -> Modifier = { shape, lobes ->
+    val glassSurface: @Composable (Shape, GlassLobes?, Float) -> Modifier = { shape, lobes, highlightAlpha ->
         if (lobes != null) {
-            Modifier.liquidGlass(shape = shape, lobes = lobes)
+            Modifier.liquidGlass(shape = shape, lobes = lobes, highlightAlpha = highlightAlpha)
         } else {
-            Modifier.liquidGlass(shape = shape as CornerBasedShape)
+            Modifier.liquidGlass(shape = shape as CornerBasedShape, highlightAlpha = highlightAlpha)
         }
     }
 
@@ -122,7 +120,7 @@ fun GlassNavBar(
                 onBlockedControl = onBlockedControl,
                 dock = dock,
                 pull = pull,
-                modifier = accessoryModifier.then(glassSurface(pillShape, null)),
+                modifier = accessoryModifier.then(glassSurface(pillShape, null, 1f)),
                 autoMixArtwork = autoMixArtwork,
             )
         }
@@ -219,6 +217,7 @@ private fun GlassNowPlaying(
 ) {
     val haptics = rememberHaptics()
     val pressSource = remember { MutableInteractionSource() }
+    val press = rememberGlassPressState()
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val nextMotion = rememberPlayerSkipMotion(active = animationsActive, reduceMotion = reduceAnimation)
     val playPauseMotion = rememberPlayerPlayPauseMotion(
@@ -226,12 +225,20 @@ private fun GlassNowPlaying(
         active = animationsActive && !isLoading,
         reduceMotion = reduceAnimation,
     )
-    val isPressed by pressSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 1.04f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "accessoryPressScale",
-    )
+    val pressSpring = remember { EulerSpring(1f) }
+    LaunchedEffect(press.pressed) {
+        val target = if (press.pressed) 1.04f else 1f
+        var last = -1L
+        while (true) {
+            val now = withFrameNanos { it }
+            if (last >= 0L) {
+                val dt = (now - last) / 1e9f
+                if (!pressSpring.step(dt, target, 400f, 40f, 0.0002f, 0.001f)) break
+            }
+            last = now
+        }
+    }
+    val pressScale = pressSpring.value
 
     val titleStyle = MaterialTheme.typography.titleMedium.copy(
         fontSize = ACCESSORY_TITLE_SIZE,
@@ -263,6 +270,7 @@ private fun GlassNowPlaying(
                 locked = controlsLocked,
                 onBlocked = onBlockedControl,
             )
+            .glassPress(press)
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale

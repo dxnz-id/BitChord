@@ -330,6 +330,63 @@ half4 main(float2 coord) {
 }"""
 
 @Language("AGSL")
+internal const val RimBandHighlightShaderString = """
+uniform float2 size;
+uniform float4 cornerRadii;
+uniform float amount;
+uniform float hlInner;
+uniform float soft;
+uniform float angle;
+uniform float falloff;
+uniform float4 primaryRect;
+uniform float primaryRadius;
+uniform float4 secondaryRect;
+uniform float secondaryRadius;
+uniform float lobeBlend;
+
+$RoundedRectSDF
+
+half4 main(float2 coord) {
+    float sd;
+    float2 grad;
+    if (lobeBlend > 0.0) {
+        float2 hs1 = primaryRect.zw * 0.5;
+        float2 c1 = coord - primaryRect.xy - hs1;
+        float r1 = min(primaryRadius, min(hs1.x, hs1.y));
+        float sd1 = sdRoundedRect(c1, hs1, r1);
+
+        float2 hs2 = secondaryRect.zw * 0.5;
+        float2 c2 = coord - secondaryRect.xy - hs2;
+        float r2 = min(secondaryRadius, min(hs2.x, hs2.y));
+        float sd2 = sdRoundedRect(c2, hs2, r2);
+
+        float h = clamp(0.5 + 0.5 * (sd2 - sd1) / lobeBlend, 0.0, 1.0);
+        sd = mix(sd2, sd1, h) - lobeBlend * h * (1.0 - h);
+
+        float2 g1 = gradSdRoundedRect(c1, hs1, min(r1 * 1.5, min(hs1.x, hs1.y)));
+        float2 g2 = gradSdRoundedRect(c2, hs2, min(r2 * 1.5, min(hs2.x, hs2.y)));
+        float2 gm = mix(g2, g1, h);
+        grad = nrm(gm) * smoothstep(0.0, 0.7, length(gm));
+    } else {
+        float2 halfSize = size * 0.5;
+        float2 centeredCoord = coord - halfSize;
+        float radius = radiusAt(centeredCoord, cornerRadii);
+        sd = sdRoundedRect(centeredCoord, halfSize, radius);
+        float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
+        grad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
+    }
+
+    float inner = -sd;
+    float band = 1.0 - smoothstep(hlInner - soft, hlInner + soft, inner);
+
+    float2 normal = float2(cos(angle), sin(angle));
+    float intensity = pow(abs(dot(grad, normal)), falloff);
+
+    float v = 0.5 * amount * intensity * band;
+    return half4(v, v, v, v);
+}"""
+
+@Language("AGSL")
 internal const val AmbientHighlightShaderString = """
 uniform float2 size;
 uniform float4 cornerRadii;

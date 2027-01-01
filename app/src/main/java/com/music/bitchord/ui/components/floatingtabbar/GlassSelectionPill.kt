@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpOffset
@@ -44,8 +45,9 @@ import com.music.bitchord.ui.components.backdrop.Backdrop
 import com.music.bitchord.ui.components.backdrop.backdrops.LayerBackdrop
 import com.music.bitchord.ui.components.backdrop.drawBackdrop
 import com.music.bitchord.ui.components.backdrop.effects.lens
-import com.music.bitchord.ui.components.backdrop.highlight.Highlight
 import com.music.bitchord.ui.components.backdrop.shadow.Shadow
+import com.music.bitchord.ui.components.drawTouchGlow
+import com.music.bitchord.ui.components.glassHighlight
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -537,30 +539,34 @@ internal fun GlassSelectionPill(
     }
     val placed = modifier.placeRect(rect)
     val faded = if (fade < 1f) placed.graphicsLayer { alpha = fade } else placed
+    val coordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
     Box(
-        modifier = faded.drawBackdrop(
-            backdrop = backdrop,
-            shape = { shape },
-            effects = {
-                if (!glassPerformance && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    lens(
-                        refractionHeight = LENS_HEIGHT.toPx() * motion.glassPresence,
-                        refractionAmount = LENS_AMOUNT.toPx() * motion.material,
-                        chromaticAberration = true,
-                        pillAware = true,
-                        zoom = 1f + (LENS_ZOOM - 1f) * motion.material,
-                    )
-                }
-            },
-            highlight = {
-                val alpha = motion.material * rimOf(motion.glassPresence)
-                if (alpha > 0f) Highlight.Default.copy(alpha = alpha) else null
-            },
-            shadow = {
-                val alpha = motion.material * rimOf(motion.glassPresence)
-                if (alpha > 0f) PILL_SHADOW.copy(alpha = alpha) else null
-            },
-        ),
+        modifier = faded
+            .onGloballyPositioned { coordinates.value = it }
+            .drawBackdrop(
+                backdrop = backdrop,
+                shape = { shape },
+                effects = {
+                    if (!glassPerformance && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        lens(
+                            refractionHeight = LENS_HEIGHT.toPx() * motion.glassPresence,
+                            refractionAmount = LENS_AMOUNT.toPx() * motion.material,
+                            chromaticAberration = true,
+                            pillAware = true,
+                            zoom = 1f + (LENS_ZOOM - 1f) * motion.material,
+                        )
+                    }
+                },
+                highlight = {
+                    val amount = motion.material * rimOf(motion.glassPresence)
+                    if (amount > 0f) glassHighlight(amount) else null
+                },
+                shadow = {
+                    val alpha = motion.material * rimOf(motion.glassPresence)
+                    if (alpha > 0f) PILL_SHADOW.copy(alpha = alpha) else null
+                },
+                onDrawSurface = { drawTouchGlow(coordinates.value) },
+            ),
     )
 }
 
