@@ -1,8 +1,11 @@
 package com.music.bitchord
 
 import com.music.bitchord.data.model.HomeShelf
+import com.music.bitchord.ui.navigation.AppDestination
 import com.music.bitchord.ui.navigation.AppNavigator
 import com.music.bitchord.ui.navigation.AppRoute
+import com.music.bitchord.ui.navigation.isForwardPageTransition
+import com.music.bitchord.ui.navigation.isSettingsPage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -117,6 +120,25 @@ class AppNavigatorTest {
         navigator.reset(AppRoute.Settings, AppRoute.ListenTogether)
         assertTrue(releases.isEmpty())
         assertEquals(AppRoute.ListenTogether, navigator.visibleRoute())
+    }
+
+    @Test
+    fun settingsPagesSlideForwardOnPushAndReverseOnPop() {
+        navigator.push(AppRoute.Settings)
+        val settings = AppDestination.Route(navigator.visibleEntry()!!)
+        navigator.push(AppRoute.AccountScrobbling)
+        val account = AppDestination.Route(navigator.visibleEntry()!!)
+
+        assertTrue(settings.isSettingsPage(settingsOnStack = true))
+        assertTrue(account.isSettingsPage(settingsOnStack = true))
+        assertTrue(isForwardPageTransition(AppDestination.Tab(0), settings))
+        assertTrue(isForwardPageTransition(settings, account))
+        assertFalse(isForwardPageTransition(account, settings))
+        assertFalse(isForwardPageTransition(settings, AppDestination.Tab(0)))
+
+        val spotify = AppDestination.Route(navigator.entries.last().copy(route = AppRoute.Spotify))
+        assertFalse(spotify.isSettingsPage(settingsOnStack = false))
+        assertTrue(spotify.isSettingsPage(settingsOnStack = true))
     }
 
     @Test

@@ -181,3 +181,21 @@ sealed interface AppDestination {
         override val key: String get() = browseId
     }
 }
+
+internal fun AppDestination.isSettingsPage(settingsOnStack: Boolean): Boolean {
+    val route = (this as? AppDestination.Route)?.entry?.route ?: return false
+    return settingsOnStack ||
+        route == AppRoute.Settings ||
+        route is AppRoute.SettingsSection ||
+        route is AppRoute.SettingsChoice
+}
+
+internal fun isForwardPageTransition(initial: AppDestination, target: AppDestination): Boolean {
+    val initialEntry = (initial as? AppDestination.Route)?.entry
+    val targetEntry = (target as? AppDestination.Route)?.entry
+    return when {
+        initialEntry != null && targetEntry != null -> targetEntry.id > initialEntry.id
+        initial is AppDestination.Tab -> target !is AppDestination.Tab
+        else -> false
+    }
+}

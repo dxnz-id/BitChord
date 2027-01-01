@@ -19,11 +19,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.fadeIn
@@ -56,6 +59,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyListState
@@ -179,6 +183,8 @@ import com.music.bitchord.ui.components.handleDacVolumeKey
 import com.music.bitchord.ui.components.VolumeHud
 import com.music.bitchord.ui.navigation.AppDestination
 import com.music.bitchord.ui.navigation.AppRoute
+import com.music.bitchord.ui.navigation.isForwardPageTransition
+import com.music.bitchord.ui.navigation.isSettingsPage
 import com.music.bitchord.ui.screens.EqualizerPresetPage
 import com.music.bitchord.ui.screens.SettingsChoicePage
 import com.music.bitchord.ui.components.SpotifyImportAlert
@@ -3155,10 +3161,47 @@ private fun BitChordApp(
                         // change, which is not a different page.
                         contentKey = { it.key },
                         transitionSpec = {
-                            fadeIn(tween(180)) togetherWith fadeOut(tween(180))
+                            val initial = initialState
+                            val target = targetState
+                            val initialEntry = (initial as? AppDestination.Route)?.entry
+                            val targetEntry = (target as? AppDestination.Route)?.entry
+                            val pagePair = (initial is AppDestination.Tab || initialEntry != null) &&
+                                (target is AppDestination.Tab || targetEntry != null)
+                            val settingsOnStack = navigator.entries.any { it.route == AppRoute.Settings }
+                            val settingsTransition = pagePair &&
+                                (initial.isSettingsPage(settingsOnStack) ||
+                                    target.isSettingsPage(settingsOnStack))
+                            if (settingsTransition) {
+                                val spec = tween<IntOffset>(350, easing = FastOutSlowInEasing)
+                                val forward = isForwardPageTransition(initial, target)
+                                val targetZIndex = if (forward) {
+                                    1000f
+                                } else {
+                                    targetEntry?.let { entry ->
+                                        val index = navigator.entries.indexOfFirst { it.id == entry.id }
+                                        if (index >= 0) index + 1f else 0f
+                                    } ?: 0f
+                                }
+                                ContentTransform(
+                                    targetContentEnter = if (forward) {
+                                        slideInHorizontally(spec) { it }
+                                    } else {
+                                        slideInHorizontally(spec) { -it / 3 }
+                                    },
+                                    initialContentExit = if (forward) {
+                                        slideOutHorizontally(spec) { -it / 3 }
+                                    } else {
+                                        slideOutHorizontally(spec) { it }
+                                    },
+                                    targetContentZIndex = targetZIndex,
+                                )
+                            } else {
+                                fadeIn(tween(180)) togetherWith fadeOut(tween(180))
+                            }
                         },
                         modifier = Modifier
                             .hazeSource(hazeState)
+                            .clipToBounds()
                             .then(
                                 if (glassActive) {
                                     Modifier
@@ -4039,12 +4082,25 @@ private fun BitChordApp(
                         // the background, or this page on its way out: each frame of
                         // them redraws the page under the glass, for nobody.
                         val barsMotion = artworkMotion && transition.targetState == EnterExitState.Visible
-                        CompositionLocalProvider(LocalPlayingBarsMotion provides barsMotion) {
-                            if (destination is AppDestination.Tab) {
-                                pageContent()
-                            } else {
-                                pageKeysSeen += key
-                                pageStates.SaveableStateProvider(key, pageContent)
+                        val routeEntry = (destination as? AppDestination.Route)?.entry
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .then(
+                                    if (routeEntry != null) {
+                                        Modifier.background(MaterialTheme.colorScheme.background)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                        ) {
+                            CompositionLocalProvider(LocalPlayingBarsMotion provides barsMotion) {
+                                if (destination is AppDestination.Tab) {
+                                    pageContent()
+                                } else {
+                                    pageKeysSeen += key
+                                    pageStates.SaveableStateProvider(key, pageContent)
+                                }
                             }
                         }
                     }
