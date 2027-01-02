@@ -4,6 +4,8 @@ import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.ui.navigation.AppDestination
 import com.music.bitchord.ui.navigation.AppNavigator
 import com.music.bitchord.ui.navigation.AppRoute
+import com.music.bitchord.ui.navigation.RouteEntry
+import com.music.bitchord.ui.navigation.backDestinationAfterPop
 import com.music.bitchord.ui.navigation.isForwardPageTransition
 import com.music.bitchord.ui.navigation.isSettingsPage
 import com.music.bitchord.ui.navigation.isSettingsPageTransition
@@ -132,14 +134,35 @@ class AppNavigatorTest {
 
         assertTrue(settings.isSettingsPage(settingsOnStack = true))
         assertTrue(account.isSettingsPage(settingsOnStack = true))
-        assertTrue(isForwardPageTransition(AppDestination.Tab(0), settings))
-        assertTrue(isForwardPageTransition(settings, account))
-        assertFalse(isForwardPageTransition(account, settings))
-        assertFalse(isForwardPageTransition(settings, AppDestination.Tab(0)))
+        assertTrue(isForwardPageTransition(AppDestination.Tab(0), settings, emptyList()))
+        assertTrue(isForwardPageTransition(settings, account, emptyList()))
+        assertFalse(isForwardPageTransition(account, settings, emptyList()))
+        assertFalse(isForwardPageTransition(settings, AppDestination.Tab(0), emptyList()))
 
         val spotify = AppDestination.Route(navigator.entries.last().copy(route = AppRoute.Spotify))
         assertFalse(spotify.isSettingsPage(settingsOnStack = false))
         assertTrue(spotify.isSettingsPage(settingsOnStack = true))
+        assertTrue(AppDestination.Release("album").isSettingsPage(settingsOnStack = true))
+        assertFalse(AppDestination.Release("album").isSettingsPage(settingsOnStack = false))
+    }
+
+    @Test
+    fun forwardDirectionCoversReleaseTransitions() {
+        val settingsRoot = RouteEntry(1, AppRoute.Settings, detailDepth = 0)
+        val settingsOverAlbum = RouteEntry(2, AppRoute.Settings, detailDepth = 1)
+        val settingsRoute = AppDestination.Route(settingsRoot)
+        val settingsOverAlbumRoute = AppDestination.Route(settingsOverAlbum)
+        val album = AppDestination.Release("album")
+        val artist = AppDestination.Release("artist")
+
+        assertTrue(isForwardPageTransition(AppDestination.Tab(0), album, emptyList()))
+        assertFalse(isForwardPageTransition(album, AppDestination.Tab(0), listOf("album")))
+        assertTrue(isForwardPageTransition(album, settingsOverAlbumRoute, listOf("album")))
+        assertFalse(isForwardPageTransition(album, settingsRoute, listOf("album")))
+        assertTrue(isForwardPageTransition(settingsRoute, album, listOf("album")))
+        assertFalse(isForwardPageTransition(settingsOverAlbumRoute, album, listOf("album")))
+        assertTrue(isForwardPageTransition(artist, album, listOf("artist", "album")))
+        assertFalse(isForwardPageTransition(album, artist, listOf("artist", "album")))
     }
 
     @Test
@@ -165,8 +188,45 @@ class AppNavigatorTest {
         assertTrue(isSettingsPageTransition(settings, account, settingsOnStack = true))
         assertTrue(isSettingsPageTransition(account, settings, settingsOnStack = true))
         assertTrue(isSettingsPageTransition(settings, tab, settingsOnStack = true))
-        assertFalse(isSettingsPageTransition(release, settings, settingsOnStack = true))
+        assertTrue(isSettingsPageTransition(release, settings, settingsOnStack = true))
+        assertTrue(isSettingsPageTransition(settings, release, settingsOnStack = true))
+        assertTrue(isSettingsPageTransition(release, AppDestination.Release("playlist"), settingsOnStack = true))
+        assertFalse(isSettingsPageTransition(release, AppDestination.Release("playlist"), settingsOnStack = false))
         assertFalse(isSettingsPageTransition(tab, spotify, settingsOnStack = false))
+    }
+
+    @Test
+    fun backDestinationFollowsDetailAndRouteStacks() {
+        val settingsRoot = RouteEntry(1, AppRoute.Settings, detailDepth = 0)
+        val settingsOverAlbum = RouteEntry(2, AppRoute.Settings, detailDepth = 1)
+        assertEquals(
+            AppDestination.Route(settingsRoot),
+            backDestinationAfterPop(listOf(settingsRoot), listOf("album"), selectedTab = 0),
+        )
+        assertEquals(
+            AppDestination.Release("album"),
+            backDestinationAfterPop(listOf(settingsOverAlbum), listOf("album"), selectedTab = 0),
+        )
+        assertEquals(
+            AppDestination.Release("artist"),
+            backDestinationAfterPop(listOf(settingsRoot), listOf("artist", "album"), selectedTab = 0),
+        )
+        assertEquals(
+            AppDestination.Release("artist"),
+            backDestinationAfterPop(
+                listOf(RouteEntry(3, AppRoute.ArtistShelf("artist", HomeShelf("x", emptyList())), detailDepth = 1)),
+                listOf("artist", "album"),
+                selectedTab = 0,
+            ),
+        )
+        assertEquals(
+            AppDestination.Tab(2),
+            backDestinationAfterPop(emptyList(), listOf("album"), selectedTab = 2),
+        )
+        assertEquals(
+            AppDestination.Tab(1),
+            backDestinationAfterPop(listOf(settingsRoot), emptyList(), selectedTab = 1),
+        )
     }
 
     @Test

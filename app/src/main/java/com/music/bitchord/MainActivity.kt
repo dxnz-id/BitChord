@@ -11,7 +11,6 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
 import android.widget.Toast
-import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -115,6 +114,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
@@ -188,6 +188,7 @@ import com.music.bitchord.ui.components.handleDacVolumeKey
 import com.music.bitchord.ui.components.VolumeHud
 import com.music.bitchord.ui.navigation.AppDestination
 import com.music.bitchord.ui.navigation.AppRoute
+import com.music.bitchord.ui.navigation.backDestinationAfterPop
 import com.music.bitchord.ui.navigation.isForwardPageTransition
 import com.music.bitchord.ui.navigation.isSettingsPageTransition
 import com.music.bitchord.ui.screens.EqualizerPresetPage
@@ -3099,18 +3100,17 @@ private fun BitChordApp(
         if (!navigator.pop() && !viewModel.closeMoodGenre()) selectedTab = TAB_HOME
     }
     val settingsOnStack = navigator.entries.any { it.route == AppRoute.Settings }
-    val previousEntry = navigator.peekEntryAfterPop(detailStack.size)
-        ?.takeIf { it.route !is AppRoute.ArtistShelf }
-    val backDestination = when {
-        previousEntry != null -> AppDestination.Route(previousEntry)
-        topDetail != null -> AppDestination.Release(topDetail.browseId)
-        else -> AppDestination.Tab(selectedTab)
-    }
+    val detailIds = detailStack.map { it.browseId }
+    val backDestination = backDestinationAfterPop(navigator.entries, detailIds, selectedTab)
     val predictiveSettingsBack = canGoBack &&
+        backDestination != pageDestination &&
         isSettingsPageTransition(pageDestination, backDestination, settingsOnStack)
     val pageTransitionState = remember { SeekableTransitionState(pageDestination) }
     val pageTransition = rememberTransition(pageTransitionState, label = "content")
+    var backCancelJob by remember { mutableStateOf<Job?>(null) }
     LaunchedEffect(pageDestination) {
+        backCancelJob?.cancel()
+        backCancelJob = null
         if (pageTransitionState.currentState != pageDestination ||
             pageTransitionState.targetState != pageDestination
         ) {
@@ -3143,27 +3143,48 @@ private fun BitChordApp(
         // and dialog further down registers its own handler as it opens, and
         // so outranks all of these while it is up.
         PredictiveBackHandler(enabled = predictiveSettingsBack) { progress ->
+            backCancelJob?.cancel()
+            backCancelJob = null
             var seeking = false
             try {
                 progress.collect { event ->
-                    if (event.swipeEdge == BackEventCompat.EDGE_LEFT) {
-                        if (!seeking &&
-                            (pageTransitionState.currentState != pageDestination ||
-                                pageTransitionState.targetState != pageDestination)
-                        ) {
-                            pageTransitionState.snapTo(pageDestination)
-                        }
-                        seeking = true
-                        pageTransitionState.seekTo(
-                            fraction = settingsSeekFraction(event.progress),
-                            targetState = backDestination,
-                        )
+                    if (!seeking &&
+                        (pageTransitionState.currentState != pageDestination ||
+                            pageTransitionState.targetState != pageDestination)
+                    ) {
+                        pageTransitionState.snapTo(pageDestination)
                     }
+                    seeking = true
+                    pageTransitionState.seekTo(
+                        fraction = settingsSeekFraction(event.progress),
+                        targetState = backDestination,
+                    )
                 }
                 goBack()
             } catch (cancelled: CancellationException) {
                 if (seeking) {
-                    scope.launch { pageTransitionState.animateTo(pageDestination) }
+                    val startProgress = SettingsSlideEasing.transform(pageTransitionState.fraction)
+                    backCancelJob = scope.launch {
+                        if (startProgress > 0f) {
+                            val durationNanos =
+                                (380f * startProgress).coerceAtLeast(120f).toLong() * 1_000_000L
+                            var elapsed = 0L
+                            var lastFrame = withFrameNanos { it }
+                            while (elapsed < durationNanos) {
+                                val frame = withFrameNanos { it }
+                                elapsed += frame - lastFrame
+                                lastFrame = frame
+                                val time = (elapsed.toFloat() / durationNanos).coerceIn(0f, 1f)
+                                val progress =
+                                    startProgress * (1f - SettingsSlideEasing.transform(time))
+                                pageTransitionState.seekTo(
+                                    fraction = settingsSeekFraction(progress),
+                                    targetState = backDestination,
+                                )
+                            }
+                        }
+                        pageTransitionState.snapTo(pageDestination)
+                    }
                 }
                 throw cancelled
             }
@@ -3216,7 +3237,7 @@ private fun BitChordApp(
                             val settingsOnStack = navigator.entries.any { it.route == AppRoute.Settings }
                             if (isSettingsPageTransition(initial, target, settingsOnStack)) {
                                 val spec = tween<IntOffset>(380, easing = SettingsSlideEasing)
-                                val forward = isForwardPageTransition(initial, target)
+                                val forward = isForwardPageTransition(initial, target, detailIds)
                                 val targetZIndex = if (forward) {
                                     1000f
                                 } else {

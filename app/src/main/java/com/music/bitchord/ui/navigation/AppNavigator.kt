@@ -188,8 +188,31 @@ sealed interface AppDestination {
     }
 }
 
+internal fun backDestinationAfterPop(
+    entries: List<RouteEntry>,
+    detailIds: List<String>,
+    selectedTab: Int,
+): AppDestination {
+    val top = entries.lastOrNull()
+    val popsDetail = detailIds.isNotEmpty() && detailIds.size > (top?.detailDepth ?: 0)
+    val remainingEntries = if (popsDetail) entries else entries.dropLast(1)
+    val remainingDetails = if (popsDetail) detailIds.dropLast(1) else detailIds
+    val visibleEntry = remainingEntries.lastOrNull()?.takeIf {
+        it.route !is AppRoute.ArtistShelf && remainingDetails.size <= it.detailDepth
+    }
+    return when {
+        visibleEntry != null -> AppDestination.Route(visibleEntry)
+        remainingDetails.isNotEmpty() -> AppDestination.Release(remainingDetails.last())
+        else -> AppDestination.Tab(selectedTab)
+    }
+}
+
 internal fun AppDestination.isSettingsPage(settingsOnStack: Boolean): Boolean {
-    val route = (this as? AppDestination.Route)?.entry?.route ?: return false
+    val route = when (this) {
+        is AppDestination.Release -> return settingsOnStack
+        is AppDestination.Route -> entry.route
+        is AppDestination.Tab -> return false
+    }
     return settingsOnStack ||
         route == AppRoute.Settings ||
         route is AppRoute.SettingsSection ||
@@ -200,21 +223,34 @@ internal fun isSettingsPageTransition(
     initial: AppDestination,
     target: AppDestination,
     settingsOnStack: Boolean,
-): Boolean {
-    val initialEntry = (initial as? AppDestination.Route)?.entry
-    val targetEntry = (target as? AppDestination.Route)?.entry
-    val pagePair = (initial is AppDestination.Tab || initialEntry != null) &&
-        (target is AppDestination.Tab || targetEntry != null)
-    return pagePair &&
-        (initial.isSettingsPage(settingsOnStack) || target.isSettingsPage(settingsOnStack))
-}
+): Boolean = initial.isSettingsPage(settingsOnStack) || target.isSettingsPage(settingsOnStack)
 
-internal fun isForwardPageTransition(initial: AppDestination, target: AppDestination): Boolean {
+internal fun isForwardPageTransition(
+    initial: AppDestination,
+    target: AppDestination,
+    detailIds: List<String> = emptyList(),
+): Boolean {
     val initialEntry = (initial as? AppDestination.Route)?.entry
     val targetEntry = (target as? AppDestination.Route)?.entry
     return when {
         initialEntry != null && targetEntry != null -> targetEntry.id > initialEntry.id
         initial is AppDestination.Tab -> target !is AppDestination.Tab
+        target is AppDestination.Tab -> false
+        initialEntry != null && target is AppDestination.Release -> {
+            val targetIndex = detailIds.lastIndexOf(target.browseId)
+            targetIndex >= 0 &&
+                targetIndex == detailIds.lastIndex &&
+                targetIndex + 1 > initialEntry.detailDepth
+        }
+        initial is AppDestination.Release && targetEntry != null -> {
+            val initialIndex = detailIds.lastIndexOf(initial.browseId)
+            initialIndex >= 0 && detailIds.size <= targetEntry.detailDepth
+        }
+        initial is AppDestination.Release && target is AppDestination.Release -> {
+            val initialIndex = detailIds.lastIndexOf(initial.browseId)
+            val targetIndex = detailIds.lastIndexOf(target.browseId)
+            initialIndex >= 0 && targetIndex > initialIndex
+        }
         else -> false
     }
 }
